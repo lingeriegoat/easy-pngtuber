@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Copyright (C) 2026 lingeriegoat
+
+#include "animation.hpp"
+
+#include <obs-module.h>
+#include <util/platform.h>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <string_view>
+
+namespace {
+
+bool has_image_extension(const std::string &name)
+{
+	static const std::array<std::string_view, 6> extensions = {".png", ".jpg", ".jpeg", ".bmp", ".tga", ".webp"};
+
+	const size_t dot = name.rfind('.');
+	if (dot == std::string::npos) {
+		return false;
+	}
+
+	std::string extension = name.substr(dot);
+	std::transform(extension.begin(), extension.end(), extension.begin(),
+		       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+	return std::find(extensions.begin(), extensions.end(), extension) != extensions.end();
+}
+
+size_t digit_run_end(const std::string &text, size_t start)
+{
+	size_t end = start;
+	while (end < text.size() && std::isdigit(static_cast<unsigned char>(text[end]))) {
+		++end;
+	}
+	return end;
+}
+
+std::string_view trim_leading_zeros(std::string_view digits)
+{
+	const size_t first = digits.find_first_not_of('0');
+	return first == std::string_view::npos ? std::string_view() : digits.substr(first);
+}
+
+bool natural_less(const std::string &a, const std::string &b)
+{
+	size_t i = 0;
+	size_t j = 0;
+
+	while (i < a.size() && j < b.size()) {
+		const unsigned char char_a = static_cast<unsigned char>(a[i]);
+		const unsigned char char_b = static_cast<unsigned char>(b[j]);
+
+		if (std::isdigit(char_a) && std::isdigit(char_b)) {
+			const size_t end_a = digit_run_end(a, i);
+			const size_t end_b = digit_run_end(b, j);
+			const std::string_view number_a = trim_leading_zeros(std::string_view(a).substr(i, end_a - i));
+			const std::string_view number_b = trim_leading_zeros(std::string_view(b).substr(j, end_b - j));
+
+			if (number_a.size() != number_b.size()) {
+				return number_a.size() < number_b.size();
+			}
+			if (const int order = number_a.compare(number_b)) {
+				return order < 0;
+			}
+
+			i = end_a;
+			j = end_b;
+			continue;
+		}
+
+		const int lower_a = std::tolower(char_a);
+		const int lower_b = std::tolower(char_b);
+		if (lower_a != lower_b) {
+			return lower_a < lower_b;
+		}
+
+		++i;
+		++j;
+	}
+
+	return a.size() - i < b.size() - j;
+}
+
+} // namespace
+
+std::unique_ptr<Animation> Animation::load(const std::string &folder)
+{
+	if (folder.empty()) {
+		return nullptr;
+	}
+
+	os_dir_t *dir = os_opendir(folder.c_str());
+	if (!dir) {
+		blog(LOG_WARNING, "[easy-pngtuber] cannot open folder '%s'", folder.c_str());
+		return nullptr;
+	}
+
+	std::vector<std::string> names;
+	while (const os_dirent *entry = os_readdir(dir)) {
+		if (!entry->directory && has_image_extension(entry->d_name)) {
+			names.emplace_back(entry->d_name);
+		}
+	}
+	os_closedir(dir);
+
+	std::sort(names.begin(), names.end(), natural_less);
+
+	std::unique_ptr<Animation> animation(new Animation);
+	for (const std::string &name : names) {
+		const std::string path = folder + "/" + name;
+		auto frame = std::make_unique<gs_image_file_ex_t>();
+
+		gs_image_file_ex_init(frame.get(), path.c_str(), GS_IMAGE_ALPHA_PREMULTIPLY);
+		if (!frame->loaded) {
+			blog(LOG_WARNING, "[easy-pngtuber] failed to decode '%s'", path.c_str());
+			continue;
+		}
+
+		animation->frames_.push_back(std::move(frame));
+	}
+
+	if (animation->frames_.empty()) {
+		return nullptr;
+	}
+
+	obs_enter_graphics();
+	for (const auto &frame : animation->frames_) {
+		gs_image_file_ex_init_texture(frame.get());
+		animation->width_ = std::max(animation->width_, frame->cx);
+		animation->height_ = std::max(animation->height_, frame->cy);
+	}
+	obs_leave_graphics();
+
+	return animation;
+}
+
+Animation::~Animation()
+{
+	obs_enter_graphics();
+	for (const auto &frame : frames_) {
+		gs_image_file_ex_free(frame.get());
+	}
+	obs_leave_graphics();
+}
