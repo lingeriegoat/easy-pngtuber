@@ -18,33 +18,88 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "easy-pngtuber-source.hpp"
 
-#include "animation.hpp"
+#include "audio-level.hpp"
+#include "pose.hpp"
 
 #include <obs-module.h>
+#include <obs.hpp>
 
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
-#include <memory>
 #include <mutex>
 #include <random>
 #include <string>
 
 namespace {
 
-constexpr const char *kBaseFolder = "base_folder";
-constexpr const char *kBaseFps = "base_fps";
-constexpr const char *kBlinkFolder = "blink_folder";
-constexpr const char *kBlinkFps = "blink_fps";
-constexpr const char *kBlinkMinIntervalMs = "blink_min_interval_ms";
-constexpr const char *kBlinkMaxIntervalMs = "blink_max_interval_ms";
+struct PoseKeys {
+	const char *loop_folder;
+	const char *loop_fps;
+	const char *blink_folder;
+	const char *blink_fps;
+	const char *blink_min_interval_ms;
+	const char *blink_max_interval_ms;
+};
 
-constexpr int kDefaultFps = 12;
+constexpr PoseKeys kIdleKeys = {
+	"base_folder", "base_fps", "blink_folder", "blink_fps", "blink_min_interval_ms", "blink_max_interval_ms"};
+constexpr PoseKeys kTalkingKeys = {"talking_folder",
+				   "talking_fps",
+				   "talking_blink_folder",
+				   "talking_blink_fps",
+				   "talking_blink_min_interval_ms",
+				   "talking_blink_max_interval_ms"};
+
+constexpr const char *kAudioSource = "audio_source";
+constexpr const char *kThresholdDb = "threshold_db";
+constexpr const char *kReleaseDelayMs = "release_delay_ms";
+
 constexpr int kMinFps = 1;
 constexpr int kMaxFps = 240;
 constexpr int kDefaultBlinkMinIntervalMs = 3000;
 constexpr int kDefaultBlinkMaxIntervalMs = 6000;
 constexpr int kMaxIntervalMs = 1000000;
+constexpr double kDefaultThresholdDb = -30.0;
+constexpr int kDefaultReleaseDelayMs = 200;
+constexpr int kMaxReleaseDelayMs = 2000;
+
+constexpr uint32_t kMicAuxChannel = 3;
+constexpr double kAudioRefreshIntervalS = 1.0;
+
+uint32_t get_fps(obs_data_t *settings, const char *name)
+{
+	return static_cast<uint32_t>(std::clamp<long long>(obs_data_get_int(settings, name), kMinFps, kMaxFps));
+}
+
+int get_interval_ms(obs_data_t *settings, const char *name)
+{
+	return static_cast<int>(std::clamp<long long>(obs_data_get_int(settings, name), 0, kMaxIntervalMs));
+}
+
+PoseConfig read_pose_config(obs_data_t *settings, const PoseKeys &keys)
+{
+	PoseConfig config;
+	config.loop_folder = obs_data_get_string(settings, keys.loop_folder);
+	config.loop_fps = get_fps(settings, keys.loop_fps);
+	config.blink_folder = obs_data_get_string(settings, keys.blink_folder);
+	config.blink_fps = get_fps(settings, keys.blink_fps);
+	config.blink_min_interval_ms = get_interval_ms(settings, keys.blink_min_interval_ms);
+	config.blink_max_interval_ms = get_interval_ms(settings, keys.blink_max_interval_ms);
+	return config;
+}
+
+void set_pose_defaults(obs_data_t *settings, const PoseKeys &keys)
+{
+	obs_data_set_default_int(settings, keys.loop_fps, kDefaultFps);
+	obs_data_set_default_int(settings, keys.blink_fps, kDefaultFps);
+	obs_data_set_default_int(settings, keys.blink_min_interval_ms, kDefaultBlinkMinIntervalMs);
+	obs_data_set_default_int(settings, keys.blink_max_interval_ms, kDefaultBlinkMaxIntervalMs);
+}
+
+obs_source_t *resolve_audio_source(const std::string &name)
+{
+	return name.empty() ? obs_get_output_source(kMicAuxChannel) : obs_get_source_by_name(name.c_str());
+}
 
 class EasyPngTuber {
 public:
@@ -67,130 +122,122 @@ public:
 	}
 
 private:
-	void schedule_blink();
+	void refresh_audio_source(double seconds);
+	void update_talking_state(float peak_db, double seconds);
 
 	mutable std::mutex mutex_;
 	std::mt19937 rng_;
 
-	std::string base_folder_;
-	std::string blink_folder_;
-	std::unique_ptr<Animation> base_;
-	std::unique_ptr<Animation> blink_;
+	Pose idle_;
+	Pose talking_;
+	Pose *active_ = nullptr;
 
-	uint32_t base_fps_ = kDefaultFps;
-	uint32_t blink_fps_ = kDefaultFps;
-	int blink_min_interval_ms_ = kDefaultBlinkMinIntervalMs;
-	int blink_max_interval_ms_ = kDefaultBlinkMaxIntervalMs;
-
-	double base_elapsed_s_ = 0.0;
-	double blink_elapsed_s_ = 0.0;
-	double blink_wait_s_ = 0.0;
-	bool is_blinking_ = false;
+	std::string audio_source_name_;
+	double audio_refresh_s_ = 0.0;
+	float threshold_db_ = static_cast<float>(kDefaultThresholdDb);
+	double release_delay_s_ = kDefaultReleaseDelayMs / 1000.0;
+	double talk_hold_s_ = 0.0;
+	bool is_talking_ = false;
 
 	uint32_t width_ = 0;
 	uint32_t height_ = 0;
+
+	AudioLevel audio_;
+	OBSWeakSource attached_source_;
 };
-
-uint32_t get_fps(obs_data_t *settings, const char *name)
-{
-	return static_cast<uint32_t>(std::clamp<long long>(obs_data_get_int(settings, name), kMinFps, kMaxFps));
-}
-
-int get_interval_ms(obs_data_t *settings, const char *name)
-{
-	return static_cast<int>(std::clamp<long long>(obs_data_get_int(settings, name), 0, kMaxIntervalMs));
-}
 
 void EasyPngTuber::update(obs_data_t *settings)
 {
-	const std::string base_folder = obs_data_get_string(settings, kBaseFolder);
-	const std::string blink_folder = obs_data_get_string(settings, kBlinkFolder);
-	const bool reload_base = base_folder != base_folder_;
-	const bool reload_blink = blink_folder != blink_folder_;
+	const PoseConfig idle_config = read_pose_config(settings, kIdleKeys);
+	const PoseConfig talking_config = read_pose_config(settings, kTalkingKeys);
 
-	std::unique_ptr<Animation> replaced_base;
-	std::unique_ptr<Animation> replaced_blink;
-	if (reload_base) {
-		replaced_base = Animation::load(base_folder);
-	}
-	if (reload_blink) {
-		replaced_blink = Animation::load(blink_folder);
-	}
+	PoseAssets idle_assets = idle_.load_assets(idle_config);
+	PoseAssets talking_assets = talking_.load_assets(talking_config);
+
+	PoseAssets replaced_idle;
+	PoseAssets replaced_talking;
 
 	std::lock_guard lock(mutex_);
 
-	if (reload_base) {
-		base_.swap(replaced_base);
-		base_folder_ = base_folder;
-	}
-	if (reload_blink) {
-		blink_.swap(replaced_blink);
-		blink_folder_ = blink_folder;
-	}
+	replaced_idle = idle_.replace(idle_config, std::move(idle_assets), rng_);
+	replaced_talking = talking_.replace(talking_config, std::move(talking_assets), rng_);
 
-	base_fps_ = get_fps(settings, kBaseFps);
-	blink_fps_ = get_fps(settings, kBlinkFps);
-	blink_min_interval_ms_ = get_interval_ms(settings, kBlinkMinIntervalMs);
-	blink_max_interval_ms_ = get_interval_ms(settings, kBlinkMaxIntervalMs);
+	audio_source_name_ = obs_data_get_string(settings, kAudioSource);
+	audio_refresh_s_ = 0.0;
+	threshold_db_ = static_cast<float>(obs_data_get_double(settings, kThresholdDb));
+	release_delay_s_ = obs_data_get_int(settings, kReleaseDelayMs) / 1000.0;
 
-	width_ = std::max(base_ ? base_->width() : 0u, blink_ ? blink_->width() : 0u);
-	height_ = std::max(base_ ? base_->height() : 0u, blink_ ? blink_->height() : 0u);
-
-	is_blinking_ = false;
-	schedule_blink();
+	width_ = std::max(idle_.width(), talking_.width());
+	height_ = std::max(idle_.height(), talking_.height());
 }
 
-void EasyPngTuber::schedule_blink()
+void EasyPngTuber::refresh_audio_source(double seconds)
 {
-	const int upper_ms = std::max(blink_min_interval_ms_, blink_max_interval_ms_);
-	std::uniform_int_distribution<int> interval_ms(blink_min_interval_ms_, upper_ms);
-	blink_wait_s_ = interval_ms(rng_) / 1000.0;
+	std::string name;
+	{
+		std::lock_guard lock(mutex_);
+		audio_refresh_s_ -= seconds;
+		if (audio_refresh_s_ > 0.0) {
+			return;
+		}
+		audio_refresh_s_ = kAudioRefreshIntervalS;
+		name = audio_source_name_;
+	}
+
+	OBSSourceAutoRelease source = resolve_audio_source(name);
+	const bool is_attached = source ? obs_weak_source_references_source(attached_source_, source)
+					: !attached_source_;
+	if (is_attached) {
+		return;
+	}
+
+	audio_.detach();
+	attached_source_ = nullptr;
+	if (source && audio_.attach(source)) {
+		attached_source_ = OBSGetWeakRef(source);
+	}
+}
+
+void EasyPngTuber::update_talking_state(float peak_db, double seconds)
+{
+	if (peak_db >= threshold_db_) {
+		is_talking_ = true;
+		talk_hold_s_ = release_delay_s_;
+		return;
+	}
+
+	talk_hold_s_ -= seconds;
+	if (talk_hold_s_ <= 0.0) {
+		is_talking_ = false;
+	}
 }
 
 void EasyPngTuber::tick(float seconds)
 {
+	refresh_audio_source(seconds);
+	const float peak_db = audio_.consume_peak_db();
+
 	std::lock_guard lock(mutex_);
 
-	if (!base_) {
-		return;
-	}
+	update_talking_state(peak_db, seconds);
 
-	const double base_duration_s = static_cast<double>(base_->frame_count()) / base_fps_;
-	base_elapsed_s_ = std::fmod(base_elapsed_s_ + seconds, base_duration_s);
-
-	if (!blink_) {
-		return;
+	Pose *target = (is_talking_ && talking_.has_frames()) ? &talking_ : &idle_;
+	if (target != active_) {
+		active_ = target;
+		active_->restart(rng_);
 	}
-
-	if (is_blinking_) {
-		blink_elapsed_s_ += seconds;
-		if (blink_elapsed_s_ * blink_fps_ >= static_cast<double>(blink_->frame_count())) {
-			is_blinking_ = false;
-			schedule_blink();
-		}
-		return;
-	}
-
-	blink_wait_s_ -= seconds;
-	if (blink_wait_s_ <= 0.0) {
-		is_blinking_ = true;
-		blink_elapsed_s_ = 0.0;
-	}
+	active_->tick(seconds, rng_);
 }
 
 void EasyPngTuber::render(gs_effect_t *effect)
 {
 	std::lock_guard lock(mutex_);
 
-	if (!base_) {
+	if (!active_ || !active_->has_frames()) {
 		return;
 	}
 
-	const Animation &animation = is_blinking_ ? *blink_ : *base_;
-	const double elapsed_s = is_blinking_ ? blink_elapsed_s_ : base_elapsed_s_;
-	const uint32_t fps = is_blinking_ ? blink_fps_ : base_fps_;
-
-	gs_texture_t *texture = animation.texture(static_cast<size_t>(elapsed_s * fps) % animation.frame_count());
+	gs_texture_t *texture = active_->current_texture();
 	const uint32_t texture_width = gs_texture_get_width(texture);
 	const uint32_t texture_height = gs_texture_get_height(texture);
 
@@ -227,6 +274,17 @@ void add_interval(obs_properties_t *props, const char *id, const char *text)
 	obs_property_int_set_suffix(property, " ms");
 }
 
+bool add_audio_source(void *param, obs_source_t *source)
+{
+	const bool is_audio_input = obs_source_get_type(source) == OBS_SOURCE_TYPE_INPUT &&
+				    (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO);
+	if (is_audio_input) {
+		const char *name = obs_source_get_name(source);
+		obs_property_list_add_string(static_cast<obs_property_t *>(param), name, name);
+	}
+	return true;
+}
+
 const char *source_get_name(void *)
 {
 	return obs_module_text("EasyPngTuber");
@@ -249,22 +307,42 @@ void source_update(void *data, obs_data_t *settings)
 
 void source_get_defaults(obs_data_t *settings)
 {
-	obs_data_set_default_int(settings, kBaseFps, kDefaultFps);
-	obs_data_set_default_int(settings, kBlinkFps, kDefaultFps);
-	obs_data_set_default_int(settings, kBlinkMinIntervalMs, kDefaultBlinkMinIntervalMs);
-	obs_data_set_default_int(settings, kBlinkMaxIntervalMs, kDefaultBlinkMaxIntervalMs);
+	obs_data_set_default_double(settings, kThresholdDb, kDefaultThresholdDb);
+	obs_data_set_default_int(settings, kReleaseDelayMs, kDefaultReleaseDelayMs);
+	set_pose_defaults(settings, kIdleKeys);
+	set_pose_defaults(settings, kTalkingKeys);
 }
 
 obs_properties_t *source_get_properties(void *)
 {
 	obs_properties_t *props = obs_properties_create();
 
-	add_animation_group(props, "base_group", "BaseGroup", kBaseFolder, kBaseFps);
+	obs_property_t *sources = obs_properties_add_list(props, kAudioSource, obs_module_text("Microphone"),
+							  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(sources, obs_module_text("DefaultMicAux"), "");
+	obs_enum_sources(add_audio_source, sources);
 
-	obs_properties_t *blink_group =
-		add_animation_group(props, "blink_group", "BlinkGroup", kBlinkFolder, kBlinkFps);
-	add_interval(blink_group, kBlinkMinIntervalMs, "MinInterval");
-	add_interval(blink_group, kBlinkMaxIntervalMs, "MaxInterval");
+	obs_properties_t *activation = obs_properties_create();
+	obs_property_t *threshold = obs_properties_add_float_slider(activation, kThresholdDb,
+								    obs_module_text("Threshold"), -60.0, 0.0, 0.1);
+	obs_property_set_long_description(threshold, obs_module_text("ThresholdTooltip"));
+	obs_property_t *release = obs_properties_add_int_slider(
+		activation, kReleaseDelayMs, obs_module_text("ReleaseDelay"), 0, kMaxReleaseDelayMs, 10);
+	obs_property_set_long_description(release, obs_module_text("ReleaseDelayTooltip"));
+	obs_properties_add_group(props, "activation_group", obs_module_text("ActivationGroup"), OBS_GROUP_NORMAL,
+				 activation);
+
+	add_animation_group(props, "base_group", "BaseGroup", kIdleKeys.loop_folder, kIdleKeys.loop_fps);
+	obs_properties_t *blink =
+		add_animation_group(props, "blink_group", "BlinkGroup", kIdleKeys.blink_folder, kIdleKeys.blink_fps);
+	add_interval(blink, kIdleKeys.blink_min_interval_ms, "MinInterval");
+	add_interval(blink, kIdleKeys.blink_max_interval_ms, "MaxInterval");
+
+	add_animation_group(props, "talking_group", "TalkingGroup", kTalkingKeys.loop_folder, kTalkingKeys.loop_fps);
+	obs_properties_t *talking_blink = add_animation_group(props, "talking_blink_group", "TalkingBlinkGroup",
+							      kTalkingKeys.blink_folder, kTalkingKeys.blink_fps);
+	add_interval(talking_blink, kTalkingKeys.blink_min_interval_ms, "MinInterval");
+	add_interval(talking_blink, kTalkingKeys.blink_max_interval_ms, "MaxInterval");
 
 	return props;
 }

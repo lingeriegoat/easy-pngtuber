@@ -18,7 +18,16 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
 
 target_sources(
   ${CMAKE_PROJECT_NAME}
-  PRIVATE src/animation.cpp src/animation.hpp src/easy-pngtuber-source.cpp src/easy-pngtuber-source.hpp src/plugin-main.cpp
+  PRIVATE
+    src/animation.cpp
+    src/animation.hpp
+    src/audio-level.cpp
+    src/audio-level.hpp
+    src/easy-pngtuber-source.cpp
+    src/easy-pngtuber-source.hpp
+    src/plugin-main.cpp
+    src/pose.cpp
+    src/pose.hpp
 )
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
