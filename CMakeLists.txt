@@ -25,6 +25,8 @@ target_sources(
     src/audio-level.hpp
     src/easy-pngtuber-source.cpp
     src/easy-pngtuber-source.hpp
+    src/motion.cpp
+    src/motion.hpp
     src/plugin-main.cpp
     src/pose.cpp
     src/pose.hpp

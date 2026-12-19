@@ -24,21 +24,40 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 namespace {
 
 std::shared_ptr<Animation> reuse_or_load(const std::string &folder, const std::string &previous_folder,
-					 const std::shared_ptr<Animation> &previous)
+					 const std::shared_ptr<Animation> &previous, bool force_reload)
 {
-	if (previous && folder == previous_folder) {
+	if (previous && !force_reload && folder == previous_folder) {
 		return previous;
 	}
 	return Animation::load(folder);
 }
 
+double random_wait_s(int min_ms, int max_ms, std::mt19937 &rng)
+{
+	std::uniform_int_distribution<int> interval_ms(min_ms, std::max(min_ms, max_ms));
+	return interval_ms(rng) / 1000.0;
+}
+
+uint32_t max_width(const PoseAssets &assets)
+{
+	return std::max({assets.loop ? assets.loop->width() : 0u, assets.blink ? assets.blink->width() : 0u,
+			 assets.idle ? assets.idle->width() : 0u});
+}
+
+uint32_t max_height(const PoseAssets &assets)
+{
+	return std::max({assets.loop ? assets.loop->height() : 0u, assets.blink ? assets.blink->height() : 0u,
+			 assets.idle ? assets.idle->height() : 0u});
+}
+
 } // namespace
 
-PoseAssets Pose::load_assets(const PoseConfig &next) const
+PoseAssets Pose::load_assets(const PoseConfig &next, bool force_reload) const
 {
 	PoseAssets assets;
-	assets.loop = reuse_or_load(next.loop_folder, config_.loop_folder, assets_.loop);
-	assets.blink = reuse_or_load(next.blink_folder, config_.blink_folder, assets_.blink);
+	assets.loop = reuse_or_load(next.loop_folder, config_.loop_folder, assets_.loop, force_reload);
+	assets.blink = reuse_or_load(next.blink_folder, config_.blink_folder, assets_.blink, force_reload);
+	assets.idle = reuse_or_load(next.idle_folder, config_.idle_folder, assets_.idle, force_reload);
 	return assets;
 }
 
@@ -56,14 +75,20 @@ void Pose::restart(std::mt19937 &rng)
 	loop_elapsed_s_ = 0.0;
 	blink_elapsed_s_ = 0.0;
 	is_blinking_ = false;
+	idle_elapsed_s_ = 0.0;
+	is_idling_ = false;
 	schedule_blink(rng);
+	schedule_idle(rng);
 }
 
 void Pose::schedule_blink(std::mt19937 &rng)
 {
-	const int upper_ms = std::max(config_.blink_min_interval_ms, config_.blink_max_interval_ms);
-	std::uniform_int_distribution<int> interval_ms(config_.blink_min_interval_ms, upper_ms);
-	blink_wait_s_ = interval_ms(rng) / 1000.0;
+	blink_wait_s_ = random_wait_s(config_.blink_min_interval_ms, config_.blink_max_interval_ms, rng);
+}
+
+void Pose::schedule_idle(std::mt19937 &rng)
+{
+	idle_wait_s_ = random_wait_s(config_.idle_min_interval_ms, config_.idle_max_interval_ms, rng);
 }
 
 void Pose::tick(double seconds, std::mt19937 &rng)
@@ -74,6 +99,24 @@ void Pose::tick(double seconds, std::mt19937 &rng)
 
 	const double loop_duration_s = static_cast<double>(assets_.loop->frame_count()) / config_.loop_fps;
 	loop_elapsed_s_ = std::fmod(loop_elapsed_s_ + seconds, loop_duration_s);
+
+	if (is_idling_) {
+		idle_elapsed_s_ += seconds;
+		if (idle_elapsed_s_ * config_.idle_fps >= static_cast<double>(assets_.idle->frame_count())) {
+			is_idling_ = false;
+			schedule_idle(rng);
+		}
+		return;
+	}
+
+	if (assets_.idle) {
+		idle_wait_s_ -= seconds;
+		if (idle_wait_s_ <= 0.0 && !is_blinking_) {
+			is_idling_ = true;
+			idle_elapsed_s_ = 0.0;
+			return;
+		}
+	}
 
 	if (!assets_.blink) {
 		return;
@@ -97,20 +140,29 @@ void Pose::tick(double seconds, std::mt19937 &rng)
 
 uint32_t Pose::width() const
 {
-	return std::max(assets_.loop ? assets_.loop->width() : 0u, assets_.blink ? assets_.blink->width() : 0u);
+	return max_width(assets_);
 }
 
 uint32_t Pose::height() const
 {
-	return std::max(assets_.loop ? assets_.loop->height() : 0u, assets_.blink ? assets_.blink->height() : 0u);
+	return max_height(assets_);
 }
 
 gs_texture_t *Pose::current_texture() const
 {
-	const bool show_blink = is_blinking_ && assets_.blink;
-	const Animation &animation = show_blink ? *assets_.blink : *assets_.loop;
-	const double elapsed_s = show_blink ? blink_elapsed_s_ : loop_elapsed_s_;
-	const uint32_t fps = show_blink ? config_.blink_fps : config_.loop_fps;
+	const Animation *animation = assets_.loop.get();
+	double elapsed_s = loop_elapsed_s_;
+	uint32_t fps = config_.loop_fps;
 
-	return animation.texture(static_cast<size_t>(elapsed_s * fps) % animation.frame_count());
+	if (is_idling_) {
+		animation = assets_.idle.get();
+		elapsed_s = idle_elapsed_s_;
+		fps = config_.idle_fps;
+	} else if (is_blinking_ && assets_.blink) {
+		animation = assets_.blink.get();
+		elapsed_s = blink_elapsed_s_;
+		fps = config_.blink_fps;
+	}
+
+	return animation->texture(static_cast<size_t>(elapsed_s * fps) % animation->frame_count());
 }

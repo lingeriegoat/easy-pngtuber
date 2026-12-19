@@ -34,16 +34,21 @@ struct PoseConfig {
 	uint32_t blink_fps = kDefaultFps;
 	int blink_min_interval_ms = 0;
 	int blink_max_interval_ms = 0;
+	std::string idle_folder;
+	uint32_t idle_fps = kDefaultFps;
+	int idle_min_interval_ms = 0;
+	int idle_max_interval_ms = 0;
 };
 
 struct PoseAssets {
 	std::shared_ptr<Animation> loop;
 	std::shared_ptr<Animation> blink;
+	std::shared_ptr<Animation> idle;
 };
 
 class Pose {
 public:
-	PoseAssets load_assets(const PoseConfig &next) const;
+	PoseAssets load_assets(const PoseConfig &next, bool force_reload) const;
 	PoseAssets replace(const PoseConfig &config, PoseAssets assets, std::mt19937 &rng);
 
 	void restart(std::mt19937 &rng);
@@ -56,6 +61,7 @@ public:
 
 private:
 	void schedule_blink(std::mt19937 &rng);
+	void schedule_idle(std::mt19937 &rng);
 
 	PoseConfig config_;
 	PoseAssets assets_;
@@ -64,4 +70,8 @@ private:
 	double blink_elapsed_s_ = 0.0;
 	double blink_wait_s_ = 0.0;
 	bool is_blinking_ = false;
+
+	double idle_elapsed_s_ = 0.0;
+	double idle_wait_s_ = 0.0;
+	bool is_idling_ = false;
 };
