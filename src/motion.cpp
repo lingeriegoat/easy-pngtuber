@@ -33,13 +33,14 @@ constexpr double kDegreesPerStrength = 0.15;
 constexpr double kPulsePerStrength = 0.001;
 constexpr double kSquashPerStrength = 0.002;
 
-constexpr std::array<std::pair<std::string_view, MotionType>, 8> kMotionIds = {{
+constexpr std::array<std::pair<std::string_view, MotionType>, 9> kMotionIds = {{
 	{"up_down", MotionType::UpDown},
 	{"left_right", MotionType::LeftRight},
 	{"chaotic", MotionType::Chaotic},
 	{"hop", MotionType::Hop},
 	{"circle", MotionType::Circle},
 	{"sway", MotionType::Sway},
+	{"sway_top", MotionType::SwayTop},
 	{"pulse", MotionType::Pulse},
 	{"squash_stretch", MotionType::SquashStretch},
 }};
@@ -101,6 +102,8 @@ void Motion::tick(double seconds, bool active)
 		next.y = static_cast<float>(wave * amount);
 		break;
 	case MotionType::Sway:
+	case MotionType::SwayTop:
+		next.pivot_top = config_.type == MotionType::SwayTop;
 		next.rotation_rad = static_cast<float>(wave * amount * kDegreesPerStrength * kTwoPi / 360.0);
 		break;
 	case MotionType::Pulse:
@@ -131,7 +134,8 @@ MotionPadding Motion::padding(uint32_t width, uint32_t height) const
 	case MotionType::Chaotic:
 	case MotionType::Circle:
 		return {pad(strength), pad(strength)};
-	case MotionType::Sway: {
+	case MotionType::Sway:
+	case MotionType::SwayTop: {
 		const double angle = strength * kDegreesPerStrength * kTwoPi / 360.0;
 		return {pad(half_width * (std::cos(angle) - 1.0) + height * std::sin(angle)),
 			pad(height * (std::cos(angle) - 1.0) + half_width * std::sin(angle))};

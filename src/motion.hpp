@@ -29,6 +29,7 @@ enum class MotionType {
 	Hop,
 	Circle,
 	Sway,
+	SwayTop,
 	Pulse,
 	SquashStretch,
 };
@@ -45,6 +46,7 @@ struct MotionTransform {
 	float scale_x = 1.0f;
 	float scale_y = 1.0f;
 	float rotation_rad = 0.0f;
+	bool pivot_top = false;
 };
 
 struct MotionPadding {

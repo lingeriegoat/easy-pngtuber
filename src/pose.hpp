@@ -25,7 +25,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <random>
 #include <string>
 
-constexpr uint32_t kDefaultFps = 12;
+constexpr uint32_t kDefaultFps = 4;
 
 struct PoseConfig {
 	std::string loop_folder;

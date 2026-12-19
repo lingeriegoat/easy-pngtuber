@@ -32,6 +32,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <mutex>
 #include <random>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -114,7 +115,9 @@ constexpr const char *kIdleMinIntervalMs = "base_idle_min_interval_ms";
 constexpr const char *kIdleMaxIntervalMs = "base_idle_max_interval_ms";
 constexpr const char *kIdleGroup = "base_idle_group";
 constexpr const char *kReloadImages = "reload_images";
-constexpr const char *kImagesGroup = "images_group";
+constexpr const char *kGeneralGroup = "general_group";
+constexpr const char *kFlipHorizontal = "flip_horizontal";
+constexpr const char *kFlipVertical = "flip_vertical";
 constexpr const char *kMotionType = "motion_type";
 constexpr const char *kMotionSpeed = "motion_speed";
 constexpr const char *kMotionStrength = "motion_strength";
@@ -122,13 +125,13 @@ constexpr const char *kMotionGroup = "motion_group";
 
 constexpr int kMinFps = 1;
 constexpr int kMaxFps = 240;
-constexpr int kDefaultBlinkMinIntervalMs = 3000;
-constexpr int kDefaultBlinkMaxIntervalMs = 6000;
+constexpr int kDefaultBlinkMinIntervalMs = 6000;
+constexpr int kDefaultBlinkMaxIntervalMs = 16000;
 constexpr int kMaxIntervalMs = 1000000;
 constexpr int kMinIdleIntervalMs = 1;
 constexpr int kMaxIdleIntervalMs = 10000000;
-constexpr int kDefaultIdleMinIntervalMs = 10000;
-constexpr int kDefaultIdleMaxIntervalMs = 20000;
+constexpr int kDefaultIdleMinIntervalMs = 5 * 60 * 1000;
+constexpr int kDefaultIdleMaxIntervalMs = 20 * 60 * 1000;
 constexpr int kDefaultReleaseDelayMs = 200;
 constexpr int kMaxReleaseDelayMs = 2000;
 constexpr int kMinMotionSpeed = 1;
@@ -196,6 +199,7 @@ public:
 
 	void update(obs_data_t *settings, bool force_reload = false);
 	void reload();
+	obs_source_t *source() const { return source_; }
 	void tick(float seconds);
 	void render(gs_effect_t *effect);
 
@@ -226,6 +230,8 @@ private:
 	std::array<float, kLevelCount> thresholds_db_ = {};
 	Pose *active_ = nullptr;
 	Motion motion_;
+	bool flip_horizontal_ = false;
+	bool flip_vertical_ = false;
 
 	std::string audio_source_name_;
 	double audio_refresh_s_ = 0.0;
@@ -284,6 +290,9 @@ void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 	motion.strength = static_cast<float>(
 		std::clamp<long long>(obs_data_get_int(settings, kMotionStrength), 0, kMaxMotionStrength));
 	motion_.configure(motion);
+
+	flip_horizontal_ = obs_data_get_bool(settings, kFlipHorizontal);
+	flip_vertical_ = obs_data_get_bool(settings, kFlipVertical);
 }
 
 void EasyPngTuber::reload()
@@ -402,15 +411,20 @@ void EasyPngTuber::render(gs_effect_t *effect)
 	const MotionPadding padding = motion_.padding(width_, height_);
 	const MotionTransform &motion = motion_.transform();
 	const float pivot_x = padding.x + width_ / 2.0f;
-	const float pivot_y = padding.y + static_cast<float>(height_);
+	const float pivot_y = padding.y + (motion.pivot_top ? 0.0f : static_cast<float>(height_));
 
 	// libobs applies matrix calls last-to-first: image is centered on the pivot, scaled, rotated, then moved.
 	gs_matrix_push();
+	// libobs ignores GS_FLIP_U on regular textures, so mirror the whole canvas with a negative scale instead.
+	const float center_y = padding.y + height_ / 2.0f;
+	gs_matrix_translate3f(pivot_x, center_y, 0.0f);
+	gs_matrix_scale3f(flip_horizontal_ ? -1.0f : 1.0f, flip_vertical_ ? -1.0f : 1.0f, 1.0f);
+	gs_matrix_translate3f(-pivot_x, -center_y, 0.0f);
 	gs_matrix_translate3f(pivot_x + motion.x, pivot_y + motion.y, 0.0f);
 	gs_matrix_rotaa4f(0.0f, 0.0f, 1.0f, motion.rotation_rad);
 	gs_matrix_scale3f(motion.scale_x, motion.scale_y, 1.0f);
 	gs_matrix_translate3f(-static_cast<float>(texture_width) / 2.0f,
-			      -static_cast<float>(height_ + texture_height) / 2.0f, 0.0f);
+			      padding.y + static_cast<float>(height_ - texture_height) / 2.0f - pivot_y, 0.0f);
 	gs_draw_sprite(texture, 0, texture_width, texture_height);
 	gs_matrix_pop();
 
@@ -428,17 +442,51 @@ obs_properties_t *add_animation_group(obs_properties_t *parent, const char *grou
 	return group;
 }
 
-void add_interval(obs_properties_t *props, const char *id, const char *text, int min_ms, int max_ms)
+std::string interval_suffix(long long total_ms)
 {
-	obs_property_t *property = obs_properties_add_int(props, id, obs_module_text(text), min_ms, max_ms, 1);
-	obs_property_int_set_suffix(property, " ms");
+	constexpr std::array<std::pair<long long, const char *>, 5> units = {{
+		{24LL * 60 * 60 * 1000, "d"},
+		{60LL * 60 * 1000, "h"},
+		{60LL * 1000, "m"},
+		{1000, "s"},
+		{1, "ms"},
+	}};
+
+	if (total_ms < 1000) {
+		return " ms";
+	}
+
+	std::string readable;
+	for (const auto &[unit_ms, label] : units) {
+		const long long count = total_ms / unit_ms;
+		total_ms %= unit_ms;
+		if (count > 0) {
+			readable += (readable.empty() ? "" : ":") + std::to_string(count) + label;
+		}
+	}
+	return " ms  (" + readable + ")";
 }
 
-void add_idle_group(obs_properties_t *props)
+bool on_interval_modified(void *, obs_properties_t *, obs_property_t *property, obs_data_t *settings)
+{
+	const long long value = obs_data_get_int(settings, obs_property_name(property));
+	obs_property_int_set_suffix(property, interval_suffix(value).c_str());
+	return true;
+}
+
+void add_interval(obs_properties_t *props, obs_data_t *settings, const char *id, const char *text, int min_ms,
+		  int max_ms)
+{
+	obs_property_t *property = obs_properties_add_int(props, id, obs_module_text(text), min_ms, max_ms, 1);
+	obs_property_int_set_suffix(property, interval_suffix(obs_data_get_int(settings, id)).c_str());
+	obs_property_set_modified_callback2(property, on_interval_modified, nullptr);
+}
+
+void add_idle_group(obs_properties_t *props, obs_data_t *settings)
 {
 	obs_properties_t *idle = add_animation_group(props, kIdleGroup, "IdleGroup", kIdleFolder, kIdleFps);
-	add_interval(idle, kIdleMinIntervalMs, "MinInterval", kMinIdleIntervalMs, kMaxIdleIntervalMs);
-	add_interval(idle, kIdleMaxIntervalMs, "MaxInterval", kMinIdleIntervalMs, kMaxIdleIntervalMs);
+	add_interval(idle, settings, kIdleMinIntervalMs, "MinInterval", kMinIdleIntervalMs, kMaxIdleIntervalMs);
+	add_interval(idle, settings, kIdleMaxIntervalMs, "MaxInterval", kMinIdleIntervalMs, kMaxIdleIntervalMs);
 }
 
 bool add_audio_source(void *param, obs_source_t *source)
@@ -484,6 +532,7 @@ void add_motion_group(obs_properties_t *props)
 	obs_property_list_add_string(type, obs_module_text("MotionHop"), "hop");
 	obs_property_list_add_string(type, obs_module_text("MotionCircle"), "circle");
 	obs_property_list_add_string(type, obs_module_text("MotionSway"), "sway");
+	obs_property_list_add_string(type, obs_module_text("MotionSwayTop"), "sway_top");
 	obs_property_list_add_string(type, obs_module_text("MotionPulse"), "pulse");
 	obs_property_list_add_string(type, obs_module_text("MotionSquashStretch"), "squash_stretch");
 
@@ -535,11 +584,16 @@ obs_properties_t *build_properties(void *data)
 {
 	obs_properties_t *props = obs_properties_create();
 
-	obs_properties_t *images = obs_properties_create();
-	obs_property_t *reload = obs_properties_add_button2(images, kReloadImages, obs_module_text("ReloadImages"),
+	OBSDataAutoRelease settings = data ? obs_source_get_settings(static_cast<EasyPngTuber *>(data)->source())
+					   : obs_data_create();
+
+	obs_properties_t *general = obs_properties_create();
+	obs_properties_add_bool(general, kFlipHorizontal, obs_module_text("FlipHorizontal"));
+	obs_properties_add_bool(general, kFlipVertical, obs_module_text("FlipVertical"));
+	obs_property_t *reload = obs_properties_add_button2(general, kReloadImages, obs_module_text("ReloadImages"),
 							    on_reload_clicked, data);
 	obs_property_set_long_description(reload, obs_module_text("ReloadImagesTooltip"));
-	obs_properties_add_group(props, kImagesGroup, obs_module_text("ImagesGroup"), OBS_GROUP_NORMAL, images);
+	obs_properties_add_group(props, kGeneralGroup, obs_module_text("GeneralGroup"), OBS_GROUP_NORMAL, general);
 
 	obs_property_t *sources = obs_properties_add_list(props, kAudioSource, obs_module_text("Microphone"),
 							  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -571,11 +625,11 @@ obs_properties_t *build_properties(void *data)
 				    spec.keys.loop_fps);
 		obs_properties_t *blink = add_animation_group(props, spec.blink_group_id, spec.blink_group_text,
 							      spec.keys.blink_folder, spec.keys.blink_fps);
-		add_interval(blink, spec.keys.blink_min_interval_ms, "MinInterval", 0, kMaxIntervalMs);
-		add_interval(blink, spec.keys.blink_max_interval_ms, "MaxInterval", 0, kMaxIntervalMs);
+		add_interval(blink, settings, spec.keys.blink_min_interval_ms, "MinInterval", 0, kMaxIntervalMs);
+		add_interval(blink, settings, spec.keys.blink_max_interval_ms, "MaxInterval", 0, kMaxIntervalMs);
 
 		if (level == kIdle) {
-			add_idle_group(props);
+			add_idle_group(props, settings);
 		}
 	}
 
