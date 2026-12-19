@@ -1,5 +1,6 @@
 # please use clang-format version 16 or later
 
+Standard: c++17
 AccessModifierOffset: -8
 AlignAfterOpenBracket: Align
 AlignConsecutiveAssignments: false
@@ -43,7 +44,7 @@ BreakBeforeBraces: Custom
 BreakBeforeTernaryOperators: true
 BreakConstructorInitializers: BeforeColon
 BreakStringLiterals: false  # apparently unpredictable
-ColumnLimit: 120
+ColumnLimit: 0
 CompactNamespaces: false
 ConstructorInitializerAllOnOneLineOrOnePerLine: true
 ConstructorInitializerIndentWidth: 8
@@ -104,10 +105,6 @@ TabWidth: 8
 TypenameMacros:
   - 'DARRAY'
 UseTab: ForContinuationAndIndentation
----
-Language: Cpp
-Standard: c++17
-InsertBraces: true
 ---
 Language: ObjC
 AccessModifierOffset: 2
@@ -210,4 +207,3 @@ SpacesInLineCommentPrefix:
 Standard: c++17
 TabWidth: 4
 UseTab: Never
-...

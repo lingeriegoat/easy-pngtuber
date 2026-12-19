@@ -27,8 +27,10 @@ mono_crash.*
 [Dd]ebugPublic/x64/
 [Rr]elease/x64/
 [Rr]eleases/x64/
+[Bb]uild_x64/
 bin/x64/
 obj/x64/
+.deps/[Cc]make/
 
 [Dd]ebug/x86/
 [Dd]ebugPublic/x86/
@@ -424,3 +426,5 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+/build_x64
+/.deps/cmake

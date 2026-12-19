@@ -22,3 +22,26 @@ target_sources(
 )
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
+
+if(WIN32)
+  set(_package_dir "${CMAKE_BINARY_DIR}/package/$<CONFIG>")
+  set(_package_stage "${_package_dir}/stage")
+  set(_package_zip "${_name}-${PROJECT_VERSION}-windows-x64.zip")
+
+  add_custom_command(
+    TARGET ${CMAKE_PROJECT_NAME}
+    POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E rm -rf "${_package_dir}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_package_stage}/${_name}/data"
+    COMMAND
+      ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${CMAKE_PROJECT_NAME}>"
+      "${_package_stage}/${_name}/$<TARGET_FILE_NAME:${CMAKE_PROJECT_NAME}>"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/data" "${_package_stage}/${_name}/data"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${_package_stage}/${_name}/LICENSE"
+    COMMAND
+      ${CMAKE_COMMAND} -E chdir "${_package_stage}" ${CMAKE_COMMAND} -E tar cf "../${_package_zip}" --format=zip --
+      "${_name}"
+    COMMENT "Packaging ${_package_zip} in ${_package_dir}"
+    VERBATIM
+  )
+endif()

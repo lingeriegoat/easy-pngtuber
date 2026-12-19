@@ -1,4 +1,0 @@
-C:/Users/Jeff/source/repos/easy-pngtuber/build_x64/CMakeFiles/easy-pngtuber.dir
-C:/Users/Jeff/source/repos/easy-pngtuber/build_x64/CMakeFiles/INSTALL.dir
-C:/Users/Jeff/source/repos/easy-pngtuber/build_x64/CMakeFiles/ALL_BUILD.dir
-C:/Users/Jeff/source/repos/easy-pngtuber/build_x64/CMakeFiles/ZERO_CHECK.dir
