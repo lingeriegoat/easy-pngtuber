@@ -18,6 +18,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "audio-level.hpp"
 
+#include "guard.hpp"
+
 #include <algorithm>
 #include <limits>
 
@@ -27,25 +29,32 @@ constexpr float kSilenceDb = -std::numeric_limits<float>::infinity();
 
 } // namespace
 
-AudioLevel::AudioLevel() : volmeter_(obs_volmeter_create(OBS_FADER_LOG)), peak_db_(kSilenceDb)
+AudioLevel::AudioLevel()
+	: volmeter_(obs_volmeter_create(OBS_FADER_LOG)), peak_db_(kSilenceDb)
 {
-	obs_volmeter_add_callback(volmeter_, on_levels, this);
+	if (volmeter_) {
+		obs_volmeter_add_callback(volmeter_, on_levels, this);
+	}
 }
 
 AudioLevel::~AudioLevel()
 {
-	obs_volmeter_remove_callback(volmeter_, on_levels, this);
-	obs_volmeter_destroy(volmeter_);
+	if (volmeter_) {
+		obs_volmeter_remove_callback(volmeter_, on_levels, this);
+		obs_volmeter_destroy(volmeter_);
+	}
 }
 
 bool AudioLevel::attach(obs_source_t *source)
 {
-	return obs_volmeter_attach_source(volmeter_, source);
+	return volmeter_ && source && obs_volmeter_attach_source(volmeter_, source);
 }
 
 void AudioLevel::detach()
 {
-	obs_volmeter_detach_source(volmeter_);
+	if (volmeter_) {
+		obs_volmeter_detach_source(volmeter_);
+	}
 }
 
 float AudioLevel::consume_peak_db()
@@ -57,6 +66,9 @@ void AudioLevel::on_levels(void *param, const float[MAX_AUDIO_CHANNELS], const f
 			   const float[MAX_AUDIO_CHANNELS])
 {
 	auto *self = static_cast<AudioLevel *>(param);
+	if (!self || !peak) {
+		return;
+	}
 	const float loudest_db = *std::max_element(peak, peak + MAX_AUDIO_CHANNELS);
 
 	float stored_db = self->peak_db_.load(std::memory_order_relaxed);

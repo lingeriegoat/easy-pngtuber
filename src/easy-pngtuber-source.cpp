@@ -19,6 +19,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "easy-pngtuber-source.hpp"
 
 #include "audio-level.hpp"
+#include "guard.hpp"
 #include "motion.hpp"
 #include "pose.hpp"
 
@@ -41,10 +42,6 @@ struct PoseKeys {
 	const char *blink_fps;
 	const char *blink_min_interval_ms;
 	const char *blink_max_interval_ms;
-	const char *idle_folder;
-	const char *idle_fps;
-	const char *idle_min_interval_ms;
-	const char *idle_max_interval_ms;
 };
 
 enum Level : size_t {
@@ -65,12 +62,10 @@ struct LevelSpec {
 	const char *pose_group_text;
 	const char *blink_group_id;
 	const char *blink_group_text;
-	const char *idle_group_id;
-	const char *idle_group_text;
 };
 
 constexpr std::array<LevelSpec, kLevelCount> kLevels = {{
-	{{"base_folder", "base_fps", "blink_folder", "blink_fps", "blink_min_interval_ms", "blink_max_interval_ms", "base_idle_folder", "base_idle_fps", "base_idle_min_interval_ms", "base_idle_max_interval_ms"},
+	{{"base_folder", "base_fps", "blink_folder", "blink_fps", "blink_min_interval_ms", "blink_max_interval_ms"},
 	 nullptr,
 	 0.0,
 	 nullptr,
@@ -78,12 +73,9 @@ constexpr std::array<LevelSpec, kLevelCount> kLevels = {{
 	 "base_group",
 	 "BaseGroup",
 	 "blink_group",
-	 "BlinkGroup",
-	 "base_idle_group",
-	 "BaseIdleGroup"},
+	 "BlinkGroup"},
 	{{"talking_folder", "talking_fps", "talking_blink_folder", "talking_blink_fps", "talking_blink_min_interval_ms",
-	  "talking_blink_max_interval_ms", "talking_idle_folder", "talking_idle_fps", "talking_idle_min_interval_ms",
-	  "talking_idle_max_interval_ms"},
+	  "talking_blink_max_interval_ms"},
 	 "threshold_db",
 	 -30.0,
 	 "activation_group",
@@ -91,12 +83,9 @@ constexpr std::array<LevelSpec, kLevelCount> kLevels = {{
 	 "talking_group",
 	 "TalkingGroup",
 	 "talking_blink_group",
-	 "TalkingBlinkGroup",
-	 "talking_idle_group",
-	 "TalkingIdleGroup"},
+	 "TalkingBlinkGroup"},
 	{{"loud_folder", "loud_fps", "loud_blink_folder", "loud_blink_fps", "loud_blink_min_interval_ms",
-	  "loud_blink_max_interval_ms", "loud_idle_folder", "loud_idle_fps", "loud_idle_min_interval_ms",
-	  "loud_idle_max_interval_ms"},
+	  "loud_blink_max_interval_ms"},
 	 "loud_threshold_db",
 	 -20.0,
 	 "loud_activation_group",
@@ -104,12 +93,9 @@ constexpr std::array<LevelSpec, kLevelCount> kLevels = {{
 	 "loud_group",
 	 "LoudGroup",
 	 "loud_blink_group",
-	 "LoudBlinkGroup",
-	 "loud_idle_group",
-	 "LoudIdleGroup"},
+	 "LoudBlinkGroup"},
 	{{"yelling_folder", "yelling_fps", "yelling_blink_folder", "yelling_blink_fps", "yelling_blink_min_interval_ms",
-	  "yelling_blink_max_interval_ms", "yelling_idle_folder", "yelling_idle_fps", "yelling_idle_min_interval_ms",
-	  "yelling_idle_max_interval_ms"},
+	  "yelling_blink_max_interval_ms"},
 	 "yelling_threshold_db",
 	 -9.0,
 	 "yelling_activation_group",
@@ -117,13 +103,16 @@ constexpr std::array<LevelSpec, kLevelCount> kLevels = {{
 	 "yelling_group",
 	 "YellingGroup",
 	 "yelling_blink_group",
-	 "YellingBlinkGroup",
-	 "yelling_idle_group",
-	 "YellingIdleGroup"},
+	 "YellingBlinkGroup"},
 }};
 
 constexpr const char *kAudioSource = "audio_source";
 constexpr const char *kReleaseDelayMs = "release_delay_ms";
+constexpr const char *kIdleFolder = "base_idle_folder";
+constexpr const char *kIdleFps = "base_idle_fps";
+constexpr const char *kIdleMinIntervalMs = "base_idle_min_interval_ms";
+constexpr const char *kIdleMaxIntervalMs = "base_idle_max_interval_ms";
+constexpr const char *kIdleGroup = "base_idle_group";
 constexpr const char *kReloadImages = "reload_images";
 constexpr const char *kImagesGroup = "images_group";
 constexpr const char *kMotionType = "motion_type";
@@ -162,6 +151,16 @@ int get_interval_ms(obs_data_t *settings, const char *name, int min_ms, int max_
 	return static_cast<int>(std::clamp<long long>(obs_data_get_int(settings, name), min_ms, max_ms));
 }
 
+void read_idle_config(obs_data_t *settings, PoseConfig &config)
+{
+	config.idle_folder = obs_data_get_string(settings, kIdleFolder);
+	config.idle_fps = get_fps(settings, kIdleFps);
+	config.idle_min_interval_ms =
+		get_interval_ms(settings, kIdleMinIntervalMs, kMinIdleIntervalMs, kMaxIdleIntervalMs);
+	config.idle_max_interval_ms =
+		get_interval_ms(settings, kIdleMaxIntervalMs, kMinIdleIntervalMs, kMaxIdleIntervalMs);
+}
+
 PoseConfig read_pose_config(obs_data_t *settings, const PoseKeys &keys)
 {
 	PoseConfig config;
@@ -171,12 +170,6 @@ PoseConfig read_pose_config(obs_data_t *settings, const PoseKeys &keys)
 	config.blink_fps = get_fps(settings, keys.blink_fps);
 	config.blink_min_interval_ms = get_interval_ms(settings, keys.blink_min_interval_ms, 0, kMaxIntervalMs);
 	config.blink_max_interval_ms = get_interval_ms(settings, keys.blink_max_interval_ms, 0, kMaxIntervalMs);
-	config.idle_folder = obs_data_get_string(settings, keys.idle_folder);
-	config.idle_fps = get_fps(settings, keys.idle_fps);
-	config.idle_min_interval_ms =
-		get_interval_ms(settings, keys.idle_min_interval_ms, kMinIdleIntervalMs, kMaxIdleIntervalMs);
-	config.idle_max_interval_ms =
-		get_interval_ms(settings, keys.idle_max_interval_ms, kMinIdleIntervalMs, kMaxIdleIntervalMs);
 	return config;
 }
 
@@ -186,9 +179,6 @@ void set_pose_defaults(obs_data_t *settings, const PoseKeys &keys)
 	obs_data_set_default_int(settings, keys.blink_fps, kDefaultFps);
 	obs_data_set_default_int(settings, keys.blink_min_interval_ms, kDefaultBlinkMinIntervalMs);
 	obs_data_set_default_int(settings, keys.blink_max_interval_ms, kDefaultBlinkMaxIntervalMs);
-	obs_data_set_default_int(settings, keys.idle_fps, kDefaultFps);
-	obs_data_set_default_int(settings, keys.idle_min_interval_ms, kDefaultIdleMinIntervalMs);
-	obs_data_set_default_int(settings, keys.idle_max_interval_ms, kDefaultIdleMaxIntervalMs);
 }
 
 obs_source_t *resolve_audio_source(const std::string &name)
@@ -227,6 +217,7 @@ private:
 	void update_held_level(float peak_db, double seconds);
 	Pose *select_pose();
 
+	std::mutex update_mutex_;
 	mutable std::mutex mutex_;
 	std::mt19937 rng_;
 	obs_source_t *source_;
@@ -251,10 +242,15 @@ private:
 
 void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 {
+	std::lock_guard update_lock(update_mutex_);
+
 	std::array<PoseConfig, kLevelCount> configs;
 	std::array<PoseAssets, kLevelCount> assets;
 	for (size_t level = 0; level < kLevelCount; ++level) {
 		configs[level] = read_pose_config(settings, kLevels[level].keys);
+		if (level == kIdle) {
+			read_idle_config(settings, configs[level]);
+		}
 		assets[level] = poses_[level].load_assets(configs[level], force_reload);
 	}
 
@@ -277,19 +273,26 @@ void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 
 	audio_source_name_ = obs_data_get_string(settings, kAudioSource);
 	audio_refresh_s_ = 0.0;
-	release_delay_s_ = obs_data_get_int(settings, kReleaseDelayMs) / 1000.0;
+	release_delay_s_ =
+		std::clamp<long long>(obs_data_get_int(settings, kReleaseDelayMs), 0, kMaxReleaseDelayMs) / 1000.0;
 
 	MotionConfig motion;
 	motion.type = motion_type_from_id(obs_data_get_string(settings, kMotionType));
-	motion.speed_hz = obs_data_get_int(settings, kMotionSpeed) * kMotionHzPerSpeed;
-	motion.strength = static_cast<float>(obs_data_get_int(settings, kMotionStrength));
+	motion.speed_hz = std::clamp<long long>(obs_data_get_int(settings, kMotionSpeed), kMinMotionSpeed,
+						kMaxMotionSpeed) *
+			  kMotionHzPerSpeed;
+	motion.strength = static_cast<float>(
+		std::clamp<long long>(obs_data_get_int(settings, kMotionStrength), 0, kMaxMotionStrength));
 	motion_.configure(motion);
 }
 
 void EasyPngTuber::reload()
 {
+	log_message(LOG_INFO, "reloading all images");
 	OBSDataAutoRelease settings = obs_source_get_settings(source_);
-	update(settings, true);
+	if (settings) {
+		update(settings, true);
+	}
 }
 
 void EasyPngTuber::refresh_audio_source(double seconds)
@@ -376,11 +379,16 @@ void EasyPngTuber::render(gs_effect_t *effect)
 {
 	std::lock_guard lock(mutex_);
 
-	if (!active_ || !active_->has_frames()) {
+	if (!effect || !active_ || !active_->has_frames()) {
 		return;
 	}
 
 	gs_texture_t *texture = active_->current_texture();
+	gs_eparam_t *image = gs_effect_get_param_by_name(effect, "image");
+	if (!texture || !image) {
+		return;
+	}
+
 	const uint32_t texture_width = gs_texture_get_width(texture);
 	const uint32_t texture_height = gs_texture_get_height(texture);
 
@@ -389,7 +397,7 @@ void EasyPngTuber::render(gs_effect_t *effect)
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 
-	gs_effect_set_texture_srgb(gs_effect_get_param_by_name(effect, "image"), texture);
+	gs_effect_set_texture_srgb(image, texture);
 
 	const MotionPadding padding = motion_.padding(width_, height_);
 	const MotionTransform &motion = motion_.transform();
@@ -426,6 +434,13 @@ void add_interval(obs_properties_t *props, const char *id, const char *text, int
 	obs_property_int_set_suffix(property, " ms");
 }
 
+void add_idle_group(obs_properties_t *props)
+{
+	obs_properties_t *idle = add_animation_group(props, kIdleGroup, "IdleGroup", kIdleFolder, kIdleFps);
+	add_interval(idle, kIdleMinIntervalMs, "MinInterval", kMinIdleIntervalMs, kMaxIdleIntervalMs);
+	add_interval(idle, kIdleMaxIntervalMs, "MaxInterval", kMinIdleIntervalMs, kMaxIdleIntervalMs);
+}
+
 bool add_audio_source(void *param, obs_source_t *source)
 {
 	const bool is_audio_input = obs_source_get_type(source) == OBS_SOURCE_TYPE_INPUT &&
@@ -442,9 +457,17 @@ const char *source_get_name(void *)
 	return obs_module_text("EasyPngTuber");
 }
 
+template<typename Fn>
+void with_tuber(void *data, const char *where, Fn &&fn)
+{
+	if (data) {
+		guarded(where, [&] { fn(*static_cast<EasyPngTuber *>(data)); });
+	}
+}
+
 bool on_reload_clicked(obs_properties_t *, obs_property_t *, void *data)
 {
-	static_cast<EasyPngTuber *>(data)->reload();
+	with_tuber(data, "reload", [](EasyPngTuber &tuber) { tuber.reload(); });
 	return false;
 }
 
@@ -478,22 +501,25 @@ void add_motion_group(obs_properties_t *props)
 
 void *source_create(obs_data_t *settings, obs_source_t *source)
 {
-	return new EasyPngTuber(settings, source);
+	return guarded<void *>("create", nullptr, [&]() -> void * { return new EasyPngTuber(settings, source); });
 }
 
 void source_destroy(void *data)
 {
-	delete static_cast<EasyPngTuber *>(data);
+	guarded("destroy", [&] { delete static_cast<EasyPngTuber *>(data); });
 }
 
 void source_update(void *data, obs_data_t *settings)
 {
-	static_cast<EasyPngTuber *>(data)->update(settings);
+	with_tuber(data, "update", [&](EasyPngTuber &tuber) { tuber.update(settings); });
 }
 
-void source_get_defaults(obs_data_t *settings)
+void set_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_int(settings, kReleaseDelayMs, kDefaultReleaseDelayMs);
+	obs_data_set_default_int(settings, kIdleFps, kDefaultFps);
+	obs_data_set_default_int(settings, kIdleMinIntervalMs, kDefaultIdleMinIntervalMs);
+	obs_data_set_default_int(settings, kIdleMaxIntervalMs, kDefaultIdleMaxIntervalMs);
 	obs_data_set_default_string(settings, kMotionType, "none");
 	obs_data_set_default_int(settings, kMotionSpeed, kDefaultMotionSpeed);
 	obs_data_set_default_int(settings, kMotionStrength, kDefaultMotionStrength);
@@ -505,7 +531,7 @@ void source_get_defaults(obs_data_t *settings)
 	}
 }
 
-obs_properties_t *source_get_properties(void *data)
+obs_properties_t *build_properties(void *data)
 {
 	obs_properties_t *props = obs_properties_create();
 
@@ -539,7 +565,8 @@ obs_properties_t *source_get_properties(void *data)
 					 OBS_GROUP_NORMAL, activation);
 	}
 
-	for (const LevelSpec &spec : kLevels) {
+	for (size_t level = 0; level < kLevelCount; ++level) {
+		const LevelSpec &spec = kLevels[level];
 		add_animation_group(props, spec.pose_group_id, spec.pose_group_text, spec.keys.loop_folder,
 				    spec.keys.loop_fps);
 		obs_properties_t *blink = add_animation_group(props, spec.blink_group_id, spec.blink_group_text,
@@ -547,12 +574,9 @@ obs_properties_t *source_get_properties(void *data)
 		add_interval(blink, spec.keys.blink_min_interval_ms, "MinInterval", 0, kMaxIntervalMs);
 		add_interval(blink, spec.keys.blink_max_interval_ms, "MaxInterval", 0, kMaxIntervalMs);
 
-		obs_properties_t *idle = add_animation_group(props, spec.idle_group_id, spec.idle_group_text,
-							     spec.keys.idle_folder, spec.keys.idle_fps);
-		add_interval(idle, spec.keys.idle_min_interval_ms, "MinInterval", kMinIdleIntervalMs,
-			     kMaxIdleIntervalMs);
-		add_interval(idle, spec.keys.idle_max_interval_ms, "MaxInterval", kMinIdleIntervalMs,
-			     kMaxIdleIntervalMs);
+		if (level == kIdle) {
+			add_idle_group(props);
+		}
 	}
 
 	add_motion_group(props);
@@ -560,24 +584,34 @@ obs_properties_t *source_get_properties(void *data)
 	return props;
 }
 
+void source_get_defaults(obs_data_t *settings)
+{
+	guarded("defaults", [&] { set_defaults(settings); });
+}
+
+obs_properties_t *source_get_properties(void *data)
+{
+	return guarded<obs_properties_t *>("properties", nullptr, [&] { return build_properties(data); });
+}
+
 void source_video_tick(void *data, float seconds)
 {
-	static_cast<EasyPngTuber *>(data)->tick(seconds);
+	with_tuber(data, "tick", [&](EasyPngTuber &tuber) { tuber.tick(seconds); });
 }
 
 void source_video_render(void *data, gs_effect_t *effect)
 {
-	static_cast<EasyPngTuber *>(data)->render(effect);
+	with_tuber(data, "render", [&](EasyPngTuber &tuber) { tuber.render(effect); });
 }
 
 uint32_t source_get_width(void *data)
 {
-	return static_cast<EasyPngTuber *>(data)->width();
+	return data ? guarded<uint32_t>("width", 0, [&] { return static_cast<EasyPngTuber *>(data)->width(); }) : 0;
 }
 
 uint32_t source_get_height(void *data)
 {
-	return static_cast<EasyPngTuber *>(data)->height();
+	return data ? guarded<uint32_t>("height", 0, [&] { return static_cast<EasyPngTuber *>(data)->height(); }) : 0;
 }
 
 } // namespace

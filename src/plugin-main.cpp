@@ -17,6 +17,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 */
 
 #include "easy-pngtuber-source.hpp"
+#include "guard.hpp"
 
 #include <obs-module.h>
 
@@ -40,6 +41,20 @@ MODULE_EXPORT const char *obs_module_author(void)
 
 bool obs_module_load(void)
 {
-	register_easy_pngtuber_source();
-	return true;
+	const bool loaded = guarded<bool>("module load", false, [] {
+		register_easy_pngtuber_source();
+		return true;
+	});
+
+	if (loaded) {
+		log_message(LOG_INFO, std::string("plugin loaded (version ") + PLUGIN_VERSION + ")");
+	} else {
+		log_message(LOG_ERROR, "plugin failed to load, the source will be unavailable");
+	}
+	return loaded;
+}
+
+void obs_module_unload(void)
+{
+	log_message(LOG_INFO, "plugin unloaded");
 }

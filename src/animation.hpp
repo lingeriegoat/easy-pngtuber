@@ -41,6 +41,7 @@ public:
 
 private:
 	Animation() = default;
+	static std::unique_ptr<Animation> load_frames(const std::string &folder);
 
 	std::vector<std::unique_ptr<gs_image_file_ex_t>> frames_;
 	uint32_t width_ = 0;

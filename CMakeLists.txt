@@ -15,6 +15,7 @@ add_library(${CMAKE_PROJECT_NAME} MODULE)
 
 find_package(libobs REQUIRED)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE PLUGIN_VERSION="${PLUGIN_VERSION}")
 
 target_sources(
   ${CMAKE_PROJECT_NAME}
@@ -25,6 +26,7 @@ target_sources(
     src/audio-level.hpp
     src/easy-pngtuber-source.cpp
     src/easy-pngtuber-source.hpp
+    src/guard.hpp
     src/motion.cpp
     src/motion.hpp
     src/plugin-main.cpp

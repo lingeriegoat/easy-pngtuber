@@ -17,6 +17,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 */
 #include "animation.hpp"
 
+#include "guard.hpp"
+
 #include <obs-module.h>
 #include <util/platform.h>
 
@@ -102,13 +104,18 @@ bool natural_less(const std::string &a, const std::string &b)
 
 std::unique_ptr<Animation> Animation::load(const std::string &folder)
 {
+	return guarded<std::unique_ptr<Animation>>("image load", nullptr, [&] { return load_frames(folder); });
+}
+
+std::unique_ptr<Animation> Animation::load_frames(const std::string &folder)
+{
 	if (folder.empty()) {
 		return nullptr;
 	}
 
 	os_dir_t *dir = os_opendir(folder.c_str());
 	if (!dir) {
-		blog(LOG_WARNING, "[easy-pngtuber] cannot open folder '%s'", folder.c_str());
+		log_message(LOG_WARNING, "cannot open folder '" + folder + "'");
 		return nullptr;
 	}
 
@@ -120,7 +127,13 @@ std::unique_ptr<Animation> Animation::load(const std::string &folder)
 	}
 	os_closedir(dir);
 
+	if (names.empty()) {
+		log_message(LOG_WARNING, "no images found in '" + folder + "'");
+		return nullptr;
+	}
+
 	std::sort(names.begin(), names.end(), natural_less);
+	log_message(LOG_INFO, "loading " + std::to_string(names.size()) + " image(s) from '" + folder + "'");
 
 	std::unique_ptr<Animation> animation(new Animation);
 	for (const std::string &name : names) {
@@ -129,10 +142,11 @@ std::unique_ptr<Animation> Animation::load(const std::string &folder)
 
 		gs_image_file_ex_init(frame.get(), path.c_str(), GS_IMAGE_ALPHA_PREMULTIPLY);
 		if (!frame->loaded) {
-			blog(LOG_WARNING, "[easy-pngtuber] failed to decode '%s'", path.c_str());
+			log_message(LOG_WARNING, "failed to decode '" + path + "'");
 			continue;
 		}
 
+		log_message(LOG_INFO, "  " + name + " (" + std::to_string(frame->cx) + "x" + std::to_string(frame->cy) + ")");
 		animation->frames_.push_back(std::move(frame));
 	}
 
@@ -141,13 +155,28 @@ std::unique_ptr<Animation> Animation::load(const std::string &folder)
 	}
 
 	obs_enter_graphics();
-	for (const auto &frame : animation->frames_) {
-		gs_image_file_ex_init_texture(frame.get());
-		animation->width_ = std::max(animation->width_, frame->cx);
-		animation->height_ = std::max(animation->height_, frame->cy);
+	auto &frames = animation->frames_;
+	for (auto it = frames.begin(); it != frames.end();) {
+		gs_image_file_ex_init_texture(it->get());
+		if ((*it)->texture) {
+			animation->width_ = std::max(animation->width_, (*it)->cx);
+			animation->height_ = std::max(animation->height_, (*it)->cy);
+			++it;
+			continue;
+		}
+
+		log_message(LOG_WARNING, "failed to create a texture for a frame in '" + folder + "'");
+		gs_image_file_ex_free(it->get());
+		it = frames.erase(it);
 	}
 	obs_leave_graphics();
 
+	if (frames.empty()) {
+		return nullptr;
+	}
+
+	log_message(LOG_INFO, "loaded " + std::to_string(frames.size()) + " of " + std::to_string(names.size()) +
+				      " image(s) from '" + folder + "'");
 	return animation;
 }
 
