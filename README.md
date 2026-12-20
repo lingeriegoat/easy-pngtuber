@@ -16,26 +16,84 @@ Please note that donations are entirely optional, if you want new features in th
 
 An easy to use plugin for OBS to allow you to add an animated PNG avatar to your streams. Runs entirely inside OBS, no outside dependencies are required except the art for your avatar.
 
-## Installation
+# Features
+
+- Supports both single images for each pose, or a set of images that form an animation
+- Multiple "talking" animation styles
+- Loudness-aware settings, allowing you to choose different frames or animations based on your sound source peaks (ie, switch to an angry or excited avatar when youre screaming)
+- Customize the frame rate of each animation set
+- Supports "hidden" interactions with the idle setting (did the png just wink???)
+- Import/export your settings, so moving computers is easy
+
+# Installation
 
 Download the latest release from the [Releases](https://github.com/lingeriegoat/easy-pngtuber/releases) page. Unzip the contents into your OBS plugins folder, usually located in `C:\ProgramData\obs-studio\plugins`.
 
 If you are using a portable version of OBS, your plugins folder should be in the root of your OBS directory, if not, create it, ie (`C:\OBSPortable\plugins`) and then unzip the `easy-pngtuber` folder into there.
 
-## Usage
+# Usage
 
-Add an **Easy PNGTuber** source, then in its properties choose:
+Add an **Easy PNGTuber** source, then configure its settings.
 
-- **Base Avatar**: folder of frames for the base animation, and its FPS.
-- **Additional Animations**: You can select folders containing additional animation frames, such as for blinking, idle, and talking
+Each animation state expects a folder, so its easiest to lay out your folders in an order such as this:
 
-Also has support for different animations depending on the volume of your voice, with thresholds able to be set for each of the 3 levels (normal, loud, and yelling)
+<img width="538" height="139" alt="image" src="https://github.com/user-attachments/assets/afc73bc7-68c3-4d9d-9901-324075fad051" />
 
-Frames are played in natural filename order (`frame2` before `frame10`). Supports png, jpg, bmp, tga, and webp.
+If you have a very low frame rate animation, its best to only use 1 or 2 frames for each action, ie, 1 frame for blink, 2 frames for "Talking" to simulate the mouth flap, etc.
+
+For example, these are my animation sets:
+
+Base:
+
+<img width="139" height="144" alt="image" src="https://github.com/user-attachments/assets/327a5eb3-9418-43e6-81b0-2587b357c679" />
+
+Blink:
+
+<img width="122" height="130" alt="image" src="https://github.com/user-attachments/assets/f3616a6b-0371-400b-97c2-5d10733209c1" />
+
+Talking:
+
+<img width="252" height="136" alt="image" src="https://github.com/user-attachments/assets/cc9ae66f-60f4-413d-8f16-75156da70943" />
+
+Talking Blink:
+
+<img width="234" height="142" alt="image" src="https://github.com/user-attachments/assets/a6ede8ab-fc73-40d5-b5d0-808c85dab691" />
+
+Despite being very few frames, these animations look nice on stream and flow into each other very nicely as well. Note that some are duplicated across poses to give a cleaner look during animation.
+
+You do not need to choose animations for each possible pose. You can leave them blank and they will be skipped. 
+
+The "Avatar Animation (Yelling)" setting can still be applied to your base "talking" animation if no "Yelling" animation frames are selected.
+
+Frames are played in alphabetical order. For ease of use, I recommend naming each frame as `01.png`, `02.png`, etc, or similar.
 
 Also has additional built in animations for motion of the avatar during talking, such as "up and down", sway, pulse, and more, to liven up your png.
 
-## Building
+# Troubleshooting
+
+## When I change the Animation Strength setting, the source changes size and moves my avatar!
+
+This is unfortunately unavoidable, because the different strengths can shake the image outside of the bounding box. One solution is to right click your `Easy PNGTuber` source and select "Edit Transform", and then choose Center alignment, this will grow the bounding box from the center out, and will not shift your avatar around as much (it still may shift a little depending on if your avatar is offcenter in the bounding box or not)
+
+<img width="879" height="261" alt="image" src="https://github.com/user-attachments/assets/b6463e4e-8ba5-4216-bc9f-4e0575a81573" />
+
+
+## I installed the plugin properly but i dont see Easy PNGTuber as a source?
+
+Then most likely Windows Defender has "blocked" the easy-pngtuber.dll file. You can unblock this by going to the installation directory, most likely something like `C:\ProgramData\obs-studio\plugins\easy-pngtuber`, right clicking the `easy-pngtuber.dll` file, selecting `Properties`, and then clicking `Unblock`, and then `Apply`. Then close OBS and reopen it, and the plugin should work.
+
+This is an example of what the "Unblock" option looks like:
+
+<img width="361" height="506" alt="image" src="https://github.com/user-attachments/assets/c5a79132-ae74-483f-a440-7d6f8f754401" />
+
+If you dont see the DLL there at all, then microsoft defender or some other anti-virus has likely removed it. Look up instructions for your particular anti-virus on how to resolve this, or extract another copy of it from the zip file, paste it in this folder manually, watch for any messages from your anti-virus, then follow its instructions to have it ignore this file.
+
+## None of this helps me!
+
+Please create an issue here on github or a post on the OBS forums thread (https://obsproject.com/forum/threads/native-nowplaying-widget-for-obs.196014/) describing the problem with as much detail as possible, I will try to help you.
+
+
+# Building
 
 Follows the [obs-plugintemplate](https://github.com/obsproject/obs-plugintemplate) workflow:
 
@@ -44,6 +102,6 @@ cmake --preset windows-x64
 cmake --build --preset windows-x64
 ```
 
-## License
+# License
 
 GPL-2.0. See `LICENSE`.
