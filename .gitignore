@@ -428,3 +428,8 @@ FodyWeavers.xsd
 #*.lscache
 /build_x64
 /.deps/cmake
+
+# Downloaded dependencies and build output
+/.deps/
+/build_*/
+/release/

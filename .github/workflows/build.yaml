@@ -15,6 +15,9 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+      - name: Remove stale dependencies
+        shell: bash
+        run: rm -rf .deps
       - run: cmake --preset windows-x64
       - run: cmake --build --preset windows-x64
       - uses: actions/upload-artifact@v4
@@ -51,6 +54,9 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Remove stale dependencies
+        shell: bash
+        run: rm -rf .deps
       - run: cmake --preset macos
       - run: cmake --build --preset macos
       - name: Package
