@@ -29,10 +29,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install dependencies
         run: |
-          sudo add-apt-repository --yes ppa:obsproject/obs-studio
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config libgles2-mesa-dev libsimde-dev obs-studio
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config git
       - run: cmake --preset ubuntu-x86_64
       - run: cmake --build --preset ubuntu-x86_64
       - name: Package

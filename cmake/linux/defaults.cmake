@@ -95,7 +95,7 @@ if(NOT TARGET OBS::libobs)
       endif()
 
       add_library(OBS::libobs INTERFACE IMPORTED)
-      target_include_directories(OBS::libobs INTERFACE 
+      target_include_directories(OBS::libobs SYSTEM INTERFACE
         ${obs_headers_SOURCE_DIR}/libobs
         ${obs_headers_SOURCE_DIR}/libobs/util
         ${obs_headers_SOURCE_DIR}/libobs/graphics
