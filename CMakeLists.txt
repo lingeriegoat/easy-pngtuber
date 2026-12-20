@@ -27,6 +27,8 @@ target_sources(
     src/easy-pngtuber-source.cpp
     src/easy-pngtuber-source.hpp
     src/guard.hpp
+    src/image-header.cpp
+    src/image-header.hpp
     src/motion.cpp
     src/motion.hpp
     src/plugin-main.cpp

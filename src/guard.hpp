@@ -32,12 +32,16 @@ inline void log_message(int level, const std::string &message)
 }
 
 // Exceptions must never cross into OBS: every callback entry point runs through these.
-inline void report_failure(const char *where, const char *what)
+inline void report_failure(const char *where, const char *what) noexcept
 {
 	static std::atomic<int> reports{0};
 	constexpr int kMaxReports = 20;
-	if (reports.fetch_add(1) < kMaxReports) {
+	if (reports.fetch_add(1) >= kMaxReports) {
+		return;
+	}
+	try {
 		log_message(LOG_ERROR, std::string(where) + " failed: " + what);
+	} catch (...) {
 	}
 }
 

@@ -23,13 +23,9 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 namespace {
 
-std::shared_ptr<Animation> reuse_or_load(const std::string &folder, const std::string &previous_folder,
-					 const std::shared_ptr<Animation> &previous, bool force_reload)
+bool is_reusable(const std::string &folder, const std::string &previous_folder, bool force_reload)
 {
-	if (previous && !force_reload && folder == previous_folder) {
-		return previous;
-	}
-	return Animation::load(folder);
+	return !force_reload && folder == previous_folder;
 }
 
 double random_wait_s(int min_ms, int max_ms, std::mt19937 &rng)
@@ -52,13 +48,55 @@ uint32_t max_height(const PoseAssets &assets)
 
 } // namespace
 
-PoseAssets Pose::load_assets(const PoseConfig &next, bool force_reload) const
+PoseAssets Pose::load_assets(const PoseConfig &next, bool force_reload, uint64_t reclaimable_bytes) const
 {
 	PoseAssets assets;
-	assets.loop = reuse_or_load(next.loop_folder, config_.loop_folder, assets_.loop, force_reload);
-	assets.blink = reuse_or_load(next.blink_folder, config_.blink_folder, assets_.blink, force_reload);
-	assets.idle = reuse_or_load(next.idle_folder, config_.idle_folder, assets_.idle, force_reload);
+	const auto load = [&](const std::string &folder, const std::string &previous_folder,
+			      const std::shared_ptr<Animation> &previous, bool previous_over_limit,
+			      std::shared_ptr<Animation> &animation, bool &over_limit) {
+		if (is_reusable(folder, previous_folder, force_reload)) {
+			animation = previous;
+			over_limit = previous_over_limit;
+			return;
+		}
+		over_limit = false;
+		animation = Animation::load(folder, reclaimable_bytes, over_limit);
+	};
+	load(next.loop_folder, config_.loop_folder, assets_.loop, assets_.loop_over_limit, assets.loop,
+	     assets.loop_over_limit);
+	load(next.blink_folder, config_.blink_folder, assets_.blink, assets_.blink_over_limit, assets.blink,
+	     assets.blink_over_limit);
+	load(next.idle_folder, config_.idle_folder, assets_.idle, assets_.idle_over_limit, assets.idle,
+	     assets.idle_over_limit);
 	return assets;
+}
+
+uint64_t Pose::replaced_bytes(const PoseConfig &next, bool force_reload) const
+{
+	uint64_t bytes = 0;
+	const auto add = [&](const std::string &folder, const std::string &previous_folder,
+			     const std::shared_ptr<Animation> &previous) {
+		if (previous && !is_reusable(folder, previous_folder, force_reload)) {
+			bytes += previous->bytes();
+		}
+	};
+	add(next.loop_folder, config_.loop_folder, assets_.loop);
+	add(next.blink_folder, config_.blink_folder, assets_.blink);
+	add(next.idle_folder, config_.idle_folder, assets_.idle);
+	return bytes;
+}
+
+void Pose::append_over_limit_folders(std::vector<std::string> &folders) const
+{
+	if (assets_.loop_over_limit) {
+		folders.push_back(config_.loop_folder);
+	}
+	if (assets_.blink_over_limit) {
+		folders.push_back(config_.blink_folder);
+	}
+	if (assets_.idle_over_limit) {
+		folders.push_back(config_.idle_folder);
+	}
 }
 
 PoseAssets Pose::replace(const PoseConfig &config, PoseAssets assets, std::mt19937 &rng)
@@ -100,7 +138,7 @@ void Pose::tick(double seconds, std::mt19937 &rng)
 	const double loop_duration_s = static_cast<double>(assets_.loop->frame_count()) / config_.loop_fps;
 	loop_elapsed_s_ = std::fmod(loop_elapsed_s_ + seconds, loop_duration_s);
 
-	if (is_idling_) {
+	if (is_idling_ && assets_.idle) {
 		idle_elapsed_s_ += seconds;
 		if (idle_elapsed_s_ * config_.idle_fps >= static_cast<double>(assets_.idle->frame_count())) {
 			is_idling_ = false;
@@ -154,7 +192,7 @@ gs_texture_t *Pose::current_texture() const
 	double elapsed_s = loop_elapsed_s_;
 	uint32_t fps = config_.loop_fps;
 
-	if (is_idling_) {
+	if (is_idling_ && assets_.idle) {
 		animation = assets_.idle.get();
 		elapsed_s = idle_elapsed_s_;
 		fps = config_.idle_fps;

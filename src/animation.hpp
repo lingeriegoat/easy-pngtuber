@@ -28,7 +28,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 class Animation {
 public:
-	static std::unique_ptr<Animation> load(const std::string &folder);
+	static std::unique_ptr<Animation> load(const std::string &folder, uint64_t reclaimable_bytes, bool &over_limit);
 
 	~Animation();
 	Animation(const Animation &) = delete;
@@ -37,13 +37,16 @@ public:
 	size_t frame_count() const { return frames_.size(); }
 	uint32_t width() const { return width_; }
 	uint32_t height() const { return height_; }
+	uint64_t bytes() const { return bytes_; }
 	gs_texture_t *texture(size_t index) const { return frames_[index]->texture; }
 
 private:
 	Animation() = default;
-	static std::unique_ptr<Animation> load_frames(const std::string &folder);
+	static std::unique_ptr<Animation> load_frames(const std::string &folder, uint64_t reclaimable_bytes,
+						      bool &over_limit);
 
 	std::vector<std::unique_ptr<gs_image_file_ex_t>> frames_;
 	uint32_t width_ = 0;
 	uint32_t height_ = 0;
+	uint64_t bytes_ = 0;
 };

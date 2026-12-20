@@ -24,6 +24,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <memory>
 #include <random>
 #include <string>
+#include <vector>
 
 constexpr uint32_t kDefaultFps = 4;
 
@@ -44,12 +45,18 @@ struct PoseAssets {
 	std::shared_ptr<Animation> loop;
 	std::shared_ptr<Animation> blink;
 	std::shared_ptr<Animation> idle;
+	bool loop_over_limit = false;
+	bool blink_over_limit = false;
+	bool idle_over_limit = false;
 };
 
 class Pose {
 public:
-	PoseAssets load_assets(const PoseConfig &next, bool force_reload) const;
+	const PoseConfig &config() const { return config_; }
+	PoseAssets load_assets(const PoseConfig &next, bool force_reload, uint64_t reclaimable_bytes) const;
+	uint64_t replaced_bytes(const PoseConfig &next, bool force_reload) const;
 	PoseAssets replace(const PoseConfig &config, PoseAssets assets, std::mt19937 &rng);
+	void append_over_limit_folders(std::vector<std::string> &folders) const;
 
 	void restart(std::mt19937 &rng);
 	void tick(double seconds, std::mt19937 &rng);

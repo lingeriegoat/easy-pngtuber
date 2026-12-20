@@ -62,8 +62,7 @@ float AudioLevel::consume_peak_db()
 	return peak_db_.exchange(kSilenceDb);
 }
 
-void AudioLevel::on_levels(void *param, const float[MAX_AUDIO_CHANNELS], const float peak[MAX_AUDIO_CHANNELS],
-			   const float[MAX_AUDIO_CHANNELS])
+void AudioLevel::on_levels(void *param, const float[MAX_AUDIO_CHANNELS], const float peak[MAX_AUDIO_CHANNELS], const float[MAX_AUDIO_CHANNELS]) noexcept
 {
 	auto *self = static_cast<AudioLevel *>(param);
 	if (!self || !peak) {

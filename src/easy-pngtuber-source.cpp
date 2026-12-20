@@ -28,11 +28,14 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 #include <random>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -118,6 +121,7 @@ constexpr const char *kReloadImages = "reload_images";
 constexpr const char *kGeneralGroup = "general_group";
 constexpr const char *kFlipHorizontal = "flip_horizontal";
 constexpr const char *kFlipVertical = "flip_vertical";
+constexpr const char *kUnloadWhenHidden = "unload_when_hidden";
 constexpr const char *kMotionType = "motion_type";
 constexpr const char *kMotionSpeed = "motion_speed";
 constexpr const char *kMotionStrength = "motion_strength";
@@ -133,6 +137,7 @@ constexpr int kMaxIdleIntervalMs = 10000000;
 constexpr int kDefaultIdleMinIntervalMs = 5 * 60 * 1000;
 constexpr int kDefaultIdleMaxIntervalMs = 20 * 60 * 1000;
 constexpr int kDefaultReleaseDelayMs = 200;
+constexpr int kMinReleaseDelayMs = 50;
 constexpr int kMaxReleaseDelayMs = 2000;
 constexpr int kMinMotionSpeed = 1;
 constexpr int kMaxMotionSpeed = 100;
@@ -176,8 +181,20 @@ PoseConfig read_pose_config(obs_data_t *settings, const PoseKeys &keys)
 	return config;
 }
 
+std::string error_key(const char *folder_id)
+{
+	return std::string(folder_id) + "_error";
+}
+
+void set_error_default(obs_data_t *settings, const char *folder_id)
+{
+	obs_data_set_default_string(settings, error_key(folder_id).c_str(), obs_module_text("ImageLimitError"));
+}
+
 void set_pose_defaults(obs_data_t *settings, const PoseKeys &keys)
 {
+	set_error_default(settings, keys.loop_folder);
+	set_error_default(settings, keys.blink_folder);
 	obs_data_set_default_int(settings, keys.loop_fps, kDefaultFps);
 	obs_data_set_default_int(settings, keys.blink_fps, kDefaultFps);
 	obs_data_set_default_int(settings, keys.blink_min_interval_ms, kDefaultBlinkMinIntervalMs);
@@ -203,19 +220,30 @@ public:
 	void tick(float seconds);
 	void render(gs_effect_t *effect);
 
+	bool is_over_limit(const std::string &folder) const
+	{
+		std::lock_guard lock(mutex_);
+		return std::find(over_limit_folders_.begin(), over_limit_folders_.end(), folder) !=
+		       over_limit_folders_.end();
+	}
+
 	uint32_t width() const
 	{
 		std::lock_guard lock(mutex_);
-		return width_ + 2 * motion_.padding(width_, height_).x;
+		return width_ + 2 * motion_.padding().x;
 	}
 
 	uint32_t height() const
 	{
 		std::lock_guard lock(mutex_);
-		return height_ + 2 * motion_.padding(width_, height_).y;
+		return height_ + 2 * motion_.padding().y;
 	}
 
 private:
+	bool wants_images_loaded(bool showing) const { return !unload_when_hidden_ || showing; }
+	void load_poses(const std::array<PoseConfig, kLevelCount> &configs, bool force_reload, bool load_images);
+	void sync_image_residency(bool showing);
+	void suspend();
 	void refresh_audio_source(double seconds);
 	size_t detect_level(float peak_db) const;
 	void update_held_level(float peak_db, double seconds);
@@ -239,6 +267,11 @@ private:
 	double hold_s_ = 0.0;
 	size_t held_level_ = kIdle;
 
+	std::vector<std::string> over_limit_folders_;
+	bool unload_when_hidden_ = false;
+	bool images_loaded_ = false;
+	bool suspended_ = false;
+
 	uint32_t width_ = 0;
 	uint32_t height_ = 0;
 
@@ -246,41 +279,59 @@ private:
 	OBSWeakSource attached_source_;
 };
 
-void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
+void EasyPngTuber::load_poses(const std::array<PoseConfig, kLevelCount> &configs, bool force_reload, bool load_images)
 {
-	std::lock_guard update_lock(update_mutex_);
-
-	std::array<PoseConfig, kLevelCount> configs;
 	std::array<PoseAssets, kLevelCount> assets;
-	for (size_t level = 0; level < kLevelCount; ++level) {
-		configs[level] = read_pose_config(settings, kLevels[level].keys);
-		if (level == kIdle) {
-			read_idle_config(settings, configs[level]);
+	if (load_images) {
+		const bool force = force_reload || !images_loaded_;
+		uint64_t reclaimable_bytes = 0;
+		for (size_t level = 0; level < kLevelCount; ++level) {
+			reclaimable_bytes += poses_[level].replaced_bytes(configs[level], force);
 		}
-		assets[level] = poses_[level].load_assets(configs[level], force_reload);
+		for (size_t level = 0; level < kLevelCount; ++level) {
+			assets[level] = poses_[level].load_assets(configs[level], force, reclaimable_bytes);
+		}
 	}
 
 	std::array<PoseAssets, kLevelCount> replaced;
 
 	std::lock_guard lock(mutex_);
 
-	width_ = 0;
-	height_ = 0;
 	for (size_t level = 0; level < kLevelCount; ++level) {
 		replaced[level] = poses_[level].replace(configs[level], std::move(assets[level]), rng_);
-		width_ = std::max(width_, poses_[level].width());
-		height_ = std::max(height_, poses_[level].height());
+	}
+	images_loaded_ = load_images;
 
-		if (kLevels[level].threshold_key) {
-			thresholds_db_[level] =
-				static_cast<float>(obs_data_get_double(settings, kLevels[level].threshold_key));
+	over_limit_folders_.clear();
+	for (const Pose &pose : poses_) {
+		pose.append_over_limit_folders(over_limit_folders_);
+	}
+
+	if (load_images) {
+		width_ = 0;
+		height_ = 0;
+		for (const Pose &pose : poses_) {
+			width_ = std::max(width_, pose.width());
+			height_ = std::max(height_, pose.height());
+		}
+		motion_.set_canvas(width_, height_);
+	}
+}
+
+void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
+{
+	std::lock_guard update_lock(update_mutex_);
+
+	std::array<PoseConfig, kLevelCount> configs;
+	for (size_t level = 0; level < kLevelCount; ++level) {
+		configs[level] = read_pose_config(settings, kLevels[level].keys);
+		if (level == kIdle) {
+			read_idle_config(settings, configs[level]);
 		}
 	}
 
-	audio_source_name_ = obs_data_get_string(settings, kAudioSource);
-	audio_refresh_s_ = 0.0;
-	release_delay_s_ =
-		std::clamp<long long>(obs_data_get_int(settings, kReleaseDelayMs), 0, kMaxReleaseDelayMs) / 1000.0;
+	unload_when_hidden_ = obs_data_get_bool(settings, kUnloadWhenHidden);
+	load_poses(configs, force_reload, wants_images_loaded(obs_source_showing(source_)));
 
 	MotionConfig motion;
 	motion.type = motion_type_from_id(obs_data_get_string(settings, kMotionType));
@@ -289,10 +340,58 @@ void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 			  kMotionHzPerSpeed;
 	motion.strength = static_cast<float>(
 		std::clamp<long long>(obs_data_get_int(settings, kMotionStrength), 0, kMaxMotionStrength));
-	motion_.configure(motion);
 
+	std::lock_guard lock(mutex_);
+
+	for (size_t level = kNormal; level < kLevelCount; ++level) {
+		const double threshold_db = obs_data_get_double(settings, kLevels[level].threshold_key);
+		thresholds_db_[level] = static_cast<float>(
+			std::isfinite(threshold_db) ? threshold_db : kLevels[level].default_threshold_db);
+	}
+	audio_source_name_ = obs_data_get_string(settings, kAudioSource);
+	audio_refresh_s_ = 0.0;
+	release_delay_s_ =
+		std::clamp<long long>(obs_data_get_int(settings, kReleaseDelayMs), kMinReleaseDelayMs, kMaxReleaseDelayMs) /
+		1000.0;
+	motion_.configure(motion);
 	flip_horizontal_ = obs_data_get_bool(settings, kFlipHorizontal);
 	flip_vertical_ = obs_data_get_bool(settings, kFlipVertical);
+}
+
+void EasyPngTuber::sync_image_residency(bool showing)
+{
+	// try_lock so the graphics thread never stalls behind a settings update.
+	std::unique_lock update_lock(update_mutex_, std::try_to_lock);
+	const bool want_loaded = wants_images_loaded(showing);
+	if (!update_lock || images_loaded_ == want_loaded) {
+		return;
+	}
+
+	std::array<PoseConfig, kLevelCount> configs;
+	{
+		std::lock_guard lock(mutex_);
+		for (size_t level = 0; level < kLevelCount; ++level) {
+			configs[level] = poses_[level].config();
+		}
+	}
+	load_poses(configs, false, want_loaded);
+}
+
+void EasyPngTuber::suspend()
+{
+	if (suspended_) {
+		return;
+	}
+	suspended_ = true;
+
+	audio_.detach();
+	attached_source_ = nullptr;
+	audio_.consume_peak_db();
+
+	std::lock_guard lock(mutex_);
+	audio_refresh_s_ = 0.0;
+	held_level_ = kIdle;
+	hold_s_ = 0.0;
 }
 
 void EasyPngTuber::reload()
@@ -368,8 +467,22 @@ Pose *EasyPngTuber::select_pose()
 
 void EasyPngTuber::tick(float seconds)
 {
+	const bool showing = obs_source_showing(source_);
+	sync_image_residency(showing);
+	if (!showing) {
+		suspend();
+		return;
+	}
+	suspended_ = false;
+
 	refresh_audio_source(seconds);
-	const float peak_db = audio_.consume_peak_db();
+	float peak_db = audio_.consume_peak_db();
+	if (attached_source_) {
+		OBSSourceAutoRelease attached = obs_weak_source_get_source(attached_source_);
+		if (attached && obs_source_muted(attached)) {
+			peak_db = -std::numeric_limits<float>::infinity();
+		}
+	}
 
 	std::lock_guard lock(mutex_);
 
@@ -408,14 +521,11 @@ void EasyPngTuber::render(gs_effect_t *effect)
 
 	gs_effect_set_texture_srgb(image, texture);
 
-	const MotionPadding padding = motion_.padding(width_, height_);
+	const MotionPadding padding = motion_.padding();
 	const MotionTransform &motion = motion_.transform();
 	const float pivot_x = padding.x + width_ / 2.0f;
 	const float pivot_y = padding.y + (motion.pivot_top ? 0.0f : static_cast<float>(height_));
-
-	// libobs applies matrix calls last-to-first: image is centered on the pivot, scaled, rotated, then moved.
 	gs_matrix_push();
-	// libobs ignores GS_FLIP_U on regular textures, so mirror the whole canvas with a negative scale instead.
 	const float center_y = padding.y + height_ / 2.0f;
 	gs_matrix_translate3f(pivot_x, center_y, 0.0f);
 	gs_matrix_scale3f(flip_horizontal_ ? -1.0f : 1.0f, flip_vertical_ ? -1.0f : 1.0f, 1.0f);
@@ -424,7 +534,8 @@ void EasyPngTuber::render(gs_effect_t *effect)
 	gs_matrix_rotaa4f(0.0f, 0.0f, 1.0f, motion.rotation_rad);
 	gs_matrix_scale3f(motion.scale_x, motion.scale_y, 1.0f);
 	gs_matrix_translate3f(-static_cast<float>(texture_width) / 2.0f,
-			      padding.y + static_cast<float>(height_ - texture_height) / 2.0f - pivot_y, 0.0f);
+			      padding.y + (static_cast<float>(height_) - static_cast<float>(texture_height)) / 2.0f - pivot_y,
+			      0.0f);
 	gs_draw_sprite(texture, 0, texture_width, texture_height);
 	gs_matrix_pop();
 
@@ -432,11 +543,29 @@ void EasyPngTuber::render(gs_effect_t *effect)
 	gs_enable_framebuffer_srgb(previous_srgb);
 }
 
-obs_properties_t *add_animation_group(obs_properties_t *parent, const char *group_id, const char *group_text,
-				      const char *folder_id, const char *fps_id)
+struct PropertyContext {
+	obs_data_t *settings;
+	const EasyPngTuber *tuber;
+};
+
+bool on_folder_modified(obs_properties_t *, obs_property_t *, obs_data_t *)
+{
+	return true;
+}
+
+obs_properties_t *add_animation_group(obs_properties_t *parent, const PropertyContext &context, const char *group_id,
+				      const char *group_text, const char *folder_id, const char *fps_id)
 {
 	obs_properties_t *group = obs_properties_create();
-	obs_properties_add_path(group, folder_id, obs_module_text("Folder"), OBS_PATH_DIRECTORY, nullptr, nullptr);
+	obs_property_t *folder = obs_properties_add_path(group, folder_id, obs_module_text("Folder"), OBS_PATH_DIRECTORY, nullptr, nullptr);
+	obs_property_set_modified_callback(folder, on_folder_modified);
+
+	const bool over_limit = context.tuber && context.tuber->is_over_limit(obs_data_get_string(context.settings, folder_id));
+	obs_property_t *error = obs_properties_add_text(group, error_key(folder_id).c_str(), "", OBS_TEXT_INFO);
+	obs_property_text_set_info_type(error, OBS_TEXT_INFO_ERROR);
+	obs_property_text_set_info_word_wrap(error, true);
+	obs_property_set_visible(error, over_limit);
+
 	obs_properties_add_int(group, fps_id, obs_module_text("Fps"), kMinFps, kMaxFps, 1);
 	obs_properties_add_group(parent, group_id, obs_module_text(group_text), OBS_GROUP_NORMAL, group);
 	return group;
@@ -482,17 +611,16 @@ void add_interval(obs_properties_t *props, obs_data_t *settings, const char *id,
 	obs_property_set_modified_callback2(property, on_interval_modified, nullptr);
 }
 
-void add_idle_group(obs_properties_t *props, obs_data_t *settings)
+void add_idle_group(obs_properties_t *props, const PropertyContext &context)
 {
-	obs_properties_t *idle = add_animation_group(props, kIdleGroup, "IdleGroup", kIdleFolder, kIdleFps);
-	add_interval(idle, settings, kIdleMinIntervalMs, "MinInterval", kMinIdleIntervalMs, kMaxIdleIntervalMs);
-	add_interval(idle, settings, kIdleMaxIntervalMs, "MaxInterval", kMinIdleIntervalMs, kMaxIdleIntervalMs);
+	obs_properties_t *idle = add_animation_group(props, context, kIdleGroup, "IdleGroup", kIdleFolder, kIdleFps);
+	add_interval(idle, context.settings, kIdleMinIntervalMs, "MinInterval", kMinIdleIntervalMs, kMaxIdleIntervalMs);
+	add_interval(idle, context.settings, kIdleMaxIntervalMs, "MaxInterval", kMinIdleIntervalMs, kMaxIdleIntervalMs);
 }
 
 bool add_audio_source(void *param, obs_source_t *source)
 {
-	const bool is_audio_input = obs_source_get_type(source) == OBS_SOURCE_TYPE_INPUT &&
-				    (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO);
+	const bool is_audio_input = obs_source_get_type(source) == OBS_SOURCE_TYPE_INPUT && (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO);
 	if (is_audio_input) {
 		const char *name = obs_source_get_name(source);
 		obs_property_list_add_string(static_cast<obs_property_t *>(param), name, name);
@@ -516,15 +644,14 @@ void with_tuber(void *data, const char *where, Fn &&fn)
 bool on_reload_clicked(obs_properties_t *, obs_property_t *, void *data)
 {
 	with_tuber(data, "reload", [](EasyPngTuber &tuber) { tuber.reload(); });
-	return false;
+	return true;
 }
 
 void add_motion_group(obs_properties_t *props)
 {
 	obs_properties_t *group = obs_properties_create();
 
-	obs_property_t *type = obs_properties_add_list(group, kMotionType, obs_module_text("MotionType"),
-						       OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_t *type = obs_properties_add_list(group, kMotionType, obs_module_text("MotionType"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(type, obs_module_text("MotionNone"), "none");
 	obs_property_list_add_string(type, obs_module_text("MotionUpDown"), "up_down");
 	obs_property_list_add_string(type, obs_module_text("MotionLeftRight"), "left_right");
@@ -536,13 +663,10 @@ void add_motion_group(obs_properties_t *props)
 	obs_property_list_add_string(type, obs_module_text("MotionPulse"), "pulse");
 	obs_property_list_add_string(type, obs_module_text("MotionSquashStretch"), "squash_stretch");
 
-	obs_property_t *speed = obs_properties_add_int_slider(group, kMotionSpeed, obs_module_text("MotionSpeed"),
-							      kMinMotionSpeed, kMaxMotionSpeed, 1);
+	obs_property_t *speed = obs_properties_add_int_slider(group, kMotionSpeed, obs_module_text("MotionSpeed"), kMinMotionSpeed, kMaxMotionSpeed, 1);
 	obs_property_set_long_description(speed, obs_module_text("MotionSpeedTooltip"));
 
-	obs_property_t *strength = obs_properties_add_int_slider(group, kMotionStrength,
-								 obs_module_text("MotionStrength"), 0,
-								 kMaxMotionStrength, 1);
+	obs_property_t *strength = obs_properties_add_int_slider(group, kMotionStrength, obs_module_text("MotionStrength"), 0, kMaxMotionStrength, 1);
 	obs_property_set_long_description(strength, obs_module_text("MotionStrengthTooltip"));
 
 	obs_properties_add_group(props, kMotionGroup, obs_module_text("MotionGroup"), OBS_GROUP_NORMAL, group);
@@ -566,6 +690,8 @@ void source_update(void *data, obs_data_t *settings)
 void set_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_int(settings, kReleaseDelayMs, kDefaultReleaseDelayMs);
+	obs_data_set_default_bool(settings, kUnloadWhenHidden, false);
+	set_error_default(settings, kIdleFolder);
 	obs_data_set_default_int(settings, kIdleFps, kDefaultFps);
 	obs_data_set_default_int(settings, kIdleMinIntervalMs, kDefaultIdleMinIntervalMs);
 	obs_data_set_default_int(settings, kIdleMaxIntervalMs, kDefaultIdleMaxIntervalMs);
@@ -584,19 +710,19 @@ obs_properties_t *build_properties(void *data)
 {
 	obs_properties_t *props = obs_properties_create();
 
-	OBSDataAutoRelease settings = data ? obs_source_get_settings(static_cast<EasyPngTuber *>(data)->source())
-					   : obs_data_create();
+	OBSDataAutoRelease settings = data ? obs_source_get_settings(static_cast<EasyPngTuber *>(data)->source()) : obs_data_create();
+	const PropertyContext context{settings, static_cast<const EasyPngTuber *>(data)};
 
 	obs_properties_t *general = obs_properties_create();
 	obs_properties_add_bool(general, kFlipHorizontal, obs_module_text("FlipHorizontal"));
 	obs_properties_add_bool(general, kFlipVertical, obs_module_text("FlipVertical"));
-	obs_property_t *reload = obs_properties_add_button2(general, kReloadImages, obs_module_text("ReloadImages"),
-							    on_reload_clicked, data);
+	obs_property_t *reload = obs_properties_add_button2(general, kReloadImages, obs_module_text("ReloadImages"), on_reload_clicked, data);
 	obs_property_set_long_description(reload, obs_module_text("ReloadImagesTooltip"));
+	obs_property_t *unload = obs_properties_add_bool(general, kUnloadWhenHidden, obs_module_text("UnloadWhenHidden"));
+	obs_property_set_long_description(unload, obs_module_text("UnloadWhenHiddenTooltip"));
 	obs_properties_add_group(props, kGeneralGroup, obs_module_text("GeneralGroup"), OBS_GROUP_NORMAL, general);
 
-	obs_property_t *sources = obs_properties_add_list(props, kAudioSource, obs_module_text("Microphone"),
-							  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_t *sources = obs_properties_add_list(props, kAudioSource, obs_module_text("Microphone"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(sources, obs_module_text("DefaultMicAux"), "");
 	obs_enum_sources(add_audio_source, sources);
 
@@ -604,32 +730,26 @@ obs_properties_t *build_properties(void *data)
 		const LevelSpec &spec = kLevels[level];
 
 		obs_properties_t *activation = obs_properties_create();
-		obs_property_t *threshold = obs_properties_add_float_slider(
-			activation, spec.threshold_key, obs_module_text("Threshold"), -60.0, 0.0, 0.1);
+		obs_property_t *threshold = obs_properties_add_float_slider(activation, spec.threshold_key, obs_module_text("Threshold"), -60.0, 0.0, 0.1);
 		obs_property_set_long_description(threshold, obs_module_text("ThresholdTooltip"));
 
 		if (level == kNormal) {
-			obs_property_t *release = obs_properties_add_int_slider(activation, kReleaseDelayMs,
-										obs_module_text("ReleaseDelay"), 0,
-										kMaxReleaseDelayMs, 10);
+			obs_property_t *release = obs_properties_add_int_slider(activation, kReleaseDelayMs, obs_module_text("ReleaseDelay"), kMinReleaseDelayMs, kMaxReleaseDelayMs, 10);
 			obs_property_set_long_description(release, obs_module_text("ReleaseDelayTooltip"));
 		}
 
-		obs_properties_add_group(props, spec.activation_group_id, obs_module_text(spec.activation_group_text),
-					 OBS_GROUP_NORMAL, activation);
+		obs_properties_add_group(props, spec.activation_group_id, obs_module_text(spec.activation_group_text), OBS_GROUP_NORMAL, activation);
 	}
 
 	for (size_t level = 0; level < kLevelCount; ++level) {
 		const LevelSpec &spec = kLevels[level];
-		add_animation_group(props, spec.pose_group_id, spec.pose_group_text, spec.keys.loop_folder,
-				    spec.keys.loop_fps);
-		obs_properties_t *blink = add_animation_group(props, spec.blink_group_id, spec.blink_group_text,
-							      spec.keys.blink_folder, spec.keys.blink_fps);
+		add_animation_group(props, context, spec.pose_group_id, spec.pose_group_text, spec.keys.loop_folder, spec.keys.loop_fps);
+		obs_properties_t *blink = add_animation_group(props, context, spec.blink_group_id, spec.blink_group_text, spec.keys.blink_folder, spec.keys.blink_fps);
 		add_interval(blink, settings, spec.keys.blink_min_interval_ms, "MinInterval", 0, kMaxIntervalMs);
 		add_interval(blink, settings, spec.keys.blink_max_interval_ms, "MaxInterval", 0, kMaxIntervalMs);
 
 		if (level == kIdle) {
-			add_idle_group(props, settings);
+			add_idle_group(props, context);
 		}
 	}
 

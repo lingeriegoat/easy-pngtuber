@@ -62,11 +62,17 @@ public:
 	void tick(double seconds, bool active);
 
 	const MotionTransform &transform() const { return transform_; }
-	MotionPadding padding(uint32_t width, uint32_t height) const;
+	void set_canvas(uint32_t width, uint32_t height);
+	const MotionPadding &padding() const { return padding_; }
 
 private:
+	MotionPadding compute_padding() const;
+
 	MotionConfig config_;
 	MotionTransform transform_;
 	double phase_ = 0.0;
 	double intensity_ = 0.0;
+	uint32_t canvas_width_ = 0;
+	uint32_t canvas_height_ = 0;
+	MotionPadding padding_;
 };

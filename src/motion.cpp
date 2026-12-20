@@ -45,7 +45,6 @@ constexpr std::array<std::pair<std::string_view, MotionType>, 9> kMotionIds = {{
 	{"squash_stretch", MotionType::SquashStretch},
 }};
 
-// Unrelated frequency ratios and offsets keep the path from visibly repeating.
 double wander(double phase, double a, double b, double c)
 {
 	return (std::sin(phase * a) + std::sin(phase * b + 1.3) + std::sin(phase * c + 2.7)) / 3.0;
@@ -71,6 +70,14 @@ MotionType motion_type_from_id(const std::string &id)
 void Motion::configure(const MotionConfig &config)
 {
 	config_ = config;
+	padding_ = compute_padding();
+}
+
+void Motion::set_canvas(uint32_t width, uint32_t height)
+{
+	canvas_width_ = width;
+	canvas_height_ = height;
+	padding_ = compute_padding();
 }
 
 void Motion::tick(double seconds, bool active)
@@ -120,10 +127,11 @@ void Motion::tick(double seconds, bool active)
 	transform_ = next;
 }
 
-MotionPadding Motion::padding(uint32_t width, uint32_t height) const
+MotionPadding Motion::compute_padding() const
 {
 	const double strength = config_.strength;
-	const double half_width = width / 2.0;
+	const double half_width = canvas_width_ / 2.0;
+	const double height = canvas_height_;
 
 	switch (config_.type) {
 	case MotionType::UpDown:
@@ -138,7 +146,7 @@ MotionPadding Motion::padding(uint32_t width, uint32_t height) const
 	case MotionType::SwayTop: {
 		const double angle = strength * kDegreesPerStrength * kTwoPi / 360.0;
 		return {pad(half_width * (std::cos(angle) - 1.0) + height * std::sin(angle)),
-			pad(height * (std::cos(angle) - 1.0) + half_width * std::sin(angle))};
+			pad(half_width * std::sin(angle))};
 	}
 	case MotionType::Pulse: {
 		const double grow = strength * kPulsePerStrength;

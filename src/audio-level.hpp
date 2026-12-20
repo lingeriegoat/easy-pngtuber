@@ -35,9 +35,7 @@ public:
 	float consume_peak_db();
 
 private:
-	static void on_levels(void *param, const float magnitude[MAX_AUDIO_CHANNELS],
-			      const float peak[MAX_AUDIO_CHANNELS], const float input_peak[MAX_AUDIO_CHANNELS]);
-
+	static void on_levels(void *param, const float magnitude[MAX_AUDIO_CHANNELS], const float peak[MAX_AUDIO_CHANNELS], const float input_peak[MAX_AUDIO_CHANNELS]) noexcept;
 	obs_volmeter_t *volmeter_ = nullptr;
 	std::atomic<float> peak_db_;
 };
