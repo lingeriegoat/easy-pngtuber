@@ -71,12 +71,13 @@ Also has additional built in animations for motion of the avatar during talking,
 
 # Troubleshooting
 
-## When I change the Animation Strength setting, the source changes size and moves my avatar!
+## When I change the Animation Strength setting, my avatar moves!
 
-This is unfortunately unavoidable, because the different strengths can shake the image outside of the bounding box. One solution is to right click your `Easy PNGTuber` source and select "Edit Transform", and then choose Center alignment, this will grow the bounding box from the center out, and will not shift your avatar around as much (it still may shift a little depending on if your avatar is offcenter in the bounding box or not)
+This is unfortunately unavoidable, because the different strengths can shake the image outside of the bounding box, so we have to increase the bounding box as the strength of the animation "shakes" increase. One solution is to right click your `Easy PNGTuber` source and select "Edit Transform", and then choose Center alignment, this will grow the bounding box from the center out, and will not shift your avatar around as much (it still may shift a little depending on if your avatar is offcenter in the bounding box or not)
 
 <img width="879" height="261" alt="image" src="https://github.com/user-attachments/assets/b6463e4e-8ba5-4216-bc9f-4e0575a81573" />
 
+Make sure that the whole bounding box is still within the canvas borders after changing the strength though, or your avatar may clip off the screen. If you want that though, its totally fine as well.
 
 ## I installed the plugin properly but i dont see Easy PNGTuber as a source?
 
