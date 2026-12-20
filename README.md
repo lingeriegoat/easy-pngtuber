@@ -16,6 +16,9 @@ Please note that donations are entirely optional, if you want new features in th
 
 An easy to use plugin for OBS to allow you to add an animated PNG avatar to your streams. Runs entirely inside OBS, no outside dependencies are required except the art for your avatar.
 
+<img width="1063" height="1901" alt="image" src="https://github.com/user-attachments/assets/95fe81fa-3f17-4a74-a618-487d50ce5fb1" />
+
+
 # Features
 
 - Supports both single images for each pose, or a set of images that form an animation
