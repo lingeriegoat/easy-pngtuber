@@ -19,6 +19,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 enum class MotionType {
@@ -58,17 +59,19 @@ MotionType motion_type_from_id(const std::string &id);
 
 class Motion {
 public:
-	void configure(const MotionConfig &config);
-	void tick(double seconds, bool active);
+	void configure(const MotionConfig &config, const std::optional<MotionConfig> &yelling_override);
+	void tick(double seconds, bool active, bool yelling);
 
 	const MotionTransform &transform() const { return transform_; }
 	void set_canvas(uint32_t width, uint32_t height);
 	const MotionPadding &padding() const { return padding_; }
 
 private:
+	MotionPadding compute_padding(const MotionConfig &config) const;
 	MotionPadding compute_padding() const;
 
 	MotionConfig config_;
+	std::optional<MotionConfig> yelling_override_;
 	MotionTransform transform_;
 	double phase_ = 0.0;
 	double intensity_ = 0.0;

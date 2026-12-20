@@ -32,6 +32,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <cstdint>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <string>
 #include <utility>
@@ -46,6 +47,12 @@ struct PoseKeys {
 	const char *blink_fps;
 	const char *blink_min_interval_ms;
 	const char *blink_max_interval_ms;
+};
+
+struct MotionKeys {
+	const char *type;
+	const char *speed;
+	const char *strength;
 };
 
 enum Level : size_t {
@@ -122,10 +129,11 @@ constexpr const char *kGeneralGroup = "general_group";
 constexpr const char *kFlipHorizontal = "flip_horizontal";
 constexpr const char *kFlipVertical = "flip_vertical";
 constexpr const char *kUnloadWhenHidden = "unload_when_hidden";
-constexpr const char *kMotionType = "motion_type";
-constexpr const char *kMotionSpeed = "motion_speed";
-constexpr const char *kMotionStrength = "motion_strength";
+constexpr MotionKeys kMotionKeys = {"motion_type", "motion_speed", "motion_strength"};
+constexpr MotionKeys kYellingMotionKeys = {"yelling_motion_type", "yelling_motion_speed", "yelling_motion_strength"};
 constexpr const char *kMotionGroup = "motion_group";
+constexpr const char *kYellingMotionOverride = "yelling_motion_override";
+constexpr const char *kYellingMotionGroup = "yelling_motion_group";
 
 constexpr int kMinFps = 1;
 constexpr int kMaxFps = 240;
@@ -179,6 +187,24 @@ PoseConfig read_pose_config(obs_data_t *settings, const PoseKeys &keys)
 	config.blink_min_interval_ms = get_interval_ms(settings, keys.blink_min_interval_ms, 0, kMaxIntervalMs);
 	config.blink_max_interval_ms = get_interval_ms(settings, keys.blink_max_interval_ms, 0, kMaxIntervalMs);
 	return config;
+}
+
+MotionConfig read_motion_config(obs_data_t *settings, const MotionKeys &keys)
+{
+	MotionConfig config;
+	config.type = motion_type_from_id(obs_data_get_string(settings, keys.type));
+	config.speed_hz = std::clamp<long long>(obs_data_get_int(settings, keys.speed), kMinMotionSpeed, kMaxMotionSpeed) *
+			  kMotionHzPerSpeed;
+	config.strength = static_cast<float>(
+		std::clamp<long long>(obs_data_get_int(settings, keys.strength), 0, kMaxMotionStrength));
+	return config;
+}
+
+void set_motion_defaults(obs_data_t *settings, const MotionKeys &keys)
+{
+	obs_data_set_default_string(settings, keys.type, "none");
+	obs_data_set_default_int(settings, keys.speed, kDefaultMotionSpeed);
+	obs_data_set_default_int(settings, keys.strength, kDefaultMotionStrength);
 }
 
 std::string error_key(const char *folder_id)
@@ -333,13 +359,11 @@ void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 	unload_when_hidden_ = obs_data_get_bool(settings, kUnloadWhenHidden);
 	load_poses(configs, force_reload, wants_images_loaded(obs_source_showing(source_)));
 
-	MotionConfig motion;
-	motion.type = motion_type_from_id(obs_data_get_string(settings, kMotionType));
-	motion.speed_hz = std::clamp<long long>(obs_data_get_int(settings, kMotionSpeed), kMinMotionSpeed,
-						kMaxMotionSpeed) *
-			  kMotionHzPerSpeed;
-	motion.strength = static_cast<float>(
-		std::clamp<long long>(obs_data_get_int(settings, kMotionStrength), 0, kMaxMotionStrength));
+	const MotionConfig motion = read_motion_config(settings, kMotionKeys);
+	std::optional<MotionConfig> yelling_motion;
+	if (obs_data_get_bool(settings, kYellingMotionOverride)) {
+		yelling_motion = read_motion_config(settings, kYellingMotionKeys);
+	}
 
 	std::lock_guard lock(mutex_);
 
@@ -353,7 +377,7 @@ void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 	release_delay_s_ =
 		std::clamp<long long>(obs_data_get_int(settings, kReleaseDelayMs), kMinReleaseDelayMs, kMaxReleaseDelayMs) /
 		1000.0;
-	motion_.configure(motion);
+	motion_.configure(motion, yelling_motion);
 	flip_horizontal_ = obs_data_get_bool(settings, kFlipHorizontal);
 	flip_vertical_ = obs_data_get_bool(settings, kFlipVertical);
 }
@@ -494,7 +518,7 @@ void EasyPngTuber::tick(float seconds)
 		active_->restart(rng_);
 	}
 	active_->tick(seconds, rng_);
-	motion_.tick(seconds, held_level_ != kIdle);
+	motion_.tick(seconds, held_level_ != kIdle, held_level_ == kYelling);
 }
 
 void EasyPngTuber::render(gs_effect_t *effect)
@@ -647,11 +671,9 @@ bool on_reload_clicked(obs_properties_t *, obs_property_t *, void *data)
 	return true;
 }
 
-void add_motion_group(obs_properties_t *props)
+void add_motion_options(obs_properties_t *group, const MotionKeys &keys)
 {
-	obs_properties_t *group = obs_properties_create();
-
-	obs_property_t *type = obs_properties_add_list(group, kMotionType, obs_module_text("MotionType"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_t *type = obs_properties_add_list(group, keys.type, obs_module_text("MotionType"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(type, obs_module_text("MotionNone"), "none");
 	obs_property_list_add_string(type, obs_module_text("MotionUpDown"), "up_down");
 	obs_property_list_add_string(type, obs_module_text("MotionLeftRight"), "left_right");
@@ -663,13 +685,47 @@ void add_motion_group(obs_properties_t *props)
 	obs_property_list_add_string(type, obs_module_text("MotionPulse"), "pulse");
 	obs_property_list_add_string(type, obs_module_text("MotionSquashStretch"), "squash_stretch");
 
-	obs_property_t *speed = obs_properties_add_int_slider(group, kMotionSpeed, obs_module_text("MotionSpeed"), kMinMotionSpeed, kMaxMotionSpeed, 1);
+	obs_property_t *speed = obs_properties_add_int_slider(group, keys.speed, obs_module_text("MotionSpeed"), kMinMotionSpeed, kMaxMotionSpeed, 1);
 	obs_property_set_long_description(speed, obs_module_text("MotionSpeedTooltip"));
 
-	obs_property_t *strength = obs_properties_add_int_slider(group, kMotionStrength, obs_module_text("MotionStrength"), 0, kMaxMotionStrength, 1);
+	obs_property_t *strength = obs_properties_add_int_slider(group, keys.strength, obs_module_text("MotionStrength"), 0, kMaxMotionStrength, 1);
 	obs_property_set_long_description(strength, obs_module_text("MotionStrengthTooltip"));
+}
 
+void add_motion_group(obs_properties_t *props)
+{
+	obs_properties_t *group = obs_properties_create();
+	add_motion_options(group, kMotionKeys);
 	obs_properties_add_group(props, kMotionGroup, obs_module_text("MotionGroup"), OBS_GROUP_NORMAL, group);
+}
+
+bool set_yelling_options_enabled(obs_properties_t *group, bool enabled)
+{
+	bool changed = false;
+	for (const char *key : {kYellingMotionKeys.type, kYellingMotionKeys.speed, kYellingMotionKeys.strength}) {
+		obs_property_t *property = obs_properties_get(group, key);
+		if (property && obs_property_enabled(property) != enabled) {
+			obs_property_set_enabled(property, enabled);
+			changed = true;
+		}
+	}
+	return changed;
+}
+
+bool on_yelling_override_modified(obs_properties_t *group, obs_property_t *, obs_data_t *settings)
+{
+	return set_yelling_options_enabled(group, obs_data_get_bool(settings, kYellingMotionOverride));
+}
+
+void add_yelling_motion_group(obs_properties_t *props, obs_data_t *settings)
+{
+	obs_properties_t *group = obs_properties_create();
+	obs_property_t *override_toggle = obs_properties_add_bool(group, kYellingMotionOverride, obs_module_text("YellingMotionOverride"));
+	obs_property_set_modified_callback(override_toggle, on_yelling_override_modified);
+
+	add_motion_options(group, kYellingMotionKeys);
+	set_yelling_options_enabled(group, obs_data_get_bool(settings, kYellingMotionOverride));
+	obs_properties_add_group(props, kYellingMotionGroup, obs_module_text("YellingMotionGroup"), OBS_GROUP_NORMAL, group);
 }
 
 void *source_create(obs_data_t *settings, obs_source_t *source)
@@ -695,9 +751,9 @@ void set_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, kIdleFps, kDefaultFps);
 	obs_data_set_default_int(settings, kIdleMinIntervalMs, kDefaultIdleMinIntervalMs);
 	obs_data_set_default_int(settings, kIdleMaxIntervalMs, kDefaultIdleMaxIntervalMs);
-	obs_data_set_default_string(settings, kMotionType, "none");
-	obs_data_set_default_int(settings, kMotionSpeed, kDefaultMotionSpeed);
-	obs_data_set_default_int(settings, kMotionStrength, kDefaultMotionStrength);
+	obs_data_set_default_bool(settings, kYellingMotionOverride, false);
+	set_motion_defaults(settings, kMotionKeys);
+	set_motion_defaults(settings, kYellingMotionKeys);
 	for (const LevelSpec &spec : kLevels) {
 		if (spec.threshold_key) {
 			obs_data_set_default_double(settings, spec.threshold_key, spec.default_threshold_db);
@@ -754,6 +810,7 @@ obs_properties_t *build_properties(void *data)
 	}
 
 	add_motion_group(props);
+	add_yelling_motion_group(props, settings);
 
 	return props;
 }

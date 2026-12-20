@@ -67,9 +67,10 @@ MotionType motion_type_from_id(const std::string &id)
 	return MotionType::None;
 }
 
-void Motion::configure(const MotionConfig &config)
+void Motion::configure(const MotionConfig &config, const std::optional<MotionConfig> &yelling_override)
 {
 	config_ = config;
+	yelling_override_ = yelling_override;
 	padding_ = compute_padding();
 }
 
@@ -80,17 +81,18 @@ void Motion::set_canvas(uint32_t width, uint32_t height)
 	padding_ = compute_padding();
 }
 
-void Motion::tick(double seconds, bool active)
+void Motion::tick(double seconds, bool active, bool yelling)
 {
-	const double target = active && config_.type != MotionType::None ? 1.0 : 0.0;
+	const MotionConfig &config = yelling && yelling_override_ ? *yelling_override_ : config_;
+	const double target = active && config.type != MotionType::None ? 1.0 : 0.0;
 	intensity_ += (target - intensity_) * (1.0 - std::exp(-kEaseRate * seconds));
-	phase_ += kTwoPi * config_.speed_hz * seconds;
+	phase_ += kTwoPi * config.speed_hz * seconds;
 
-	const double amount = intensity_ * config_.strength;
+	const double amount = intensity_ * config.strength;
 	const double wave = std::sin(phase_);
 	MotionTransform next;
 
-	switch (config_.type) {
+	switch (config.type) {
 	case MotionType::UpDown:
 		next.y = static_cast<float>(wave * amount);
 		break;
@@ -110,7 +112,7 @@ void Motion::tick(double seconds, bool active)
 		break;
 	case MotionType::Sway:
 	case MotionType::SwayTop:
-		next.pivot_top = config_.type == MotionType::SwayTop;
+		next.pivot_top = config.type == MotionType::SwayTop;
 		next.rotation_rad = static_cast<float>(wave * amount * kDegreesPerStrength * kTwoPi / 360.0);
 		break;
 	case MotionType::Pulse:
@@ -129,11 +131,22 @@ void Motion::tick(double seconds, bool active)
 
 MotionPadding Motion::compute_padding() const
 {
-	const double strength = config_.strength;
+	MotionPadding padding = compute_padding(config_);
+	if (yelling_override_) {
+		const MotionPadding other = compute_padding(*yelling_override_);
+		padding.x = std::max(padding.x, other.x);
+		padding.y = std::max(padding.y, other.y);
+	}
+	return padding;
+}
+
+MotionPadding Motion::compute_padding(const MotionConfig &config) const
+{
+	const double strength = config.strength;
 	const double half_width = canvas_width_ / 2.0;
 	const double height = canvas_height_;
 
-	switch (config_.type) {
+	switch (config.type) {
 	case MotionType::UpDown:
 	case MotionType::Hop:
 		return {0, pad(strength)};
