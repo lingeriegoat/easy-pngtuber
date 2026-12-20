@@ -25,6 +25,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include <obs-module.h>
 #include <obs.hpp>
+#include <util/dstr.h>
+#include <util/platform.h>
 
 #include <algorithm>
 #include <array>
@@ -134,6 +136,12 @@ constexpr MotionKeys kYellingMotionKeys = {"yelling_motion_type", "yelling_motio
 constexpr const char *kMotionGroup = "motion_group";
 constexpr const char *kYellingMotionOverride = "yelling_motion_override";
 constexpr const char *kYellingMotionGroup = "yelling_motion_group";
+constexpr const char *kExportSettingsPath = "export_settings_path";
+constexpr const char *kImportSettingsPath = "import_settings_path";
+constexpr const char *kAttributionDivider = "attribution_divider";
+constexpr const char *kAttributionText = "attribution_text";
+constexpr const char *kGithubInfo = "github_info";
+constexpr const char *kGithubInfoHtml = "<a href=\"https://github.com/lingeriegoat/easy-pngtuber\">github.com/lingeriegoat/easy-pngtuber</a>";
 
 constexpr int kMinFps = 1;
 constexpr int kMaxFps = 240;
@@ -728,6 +736,140 @@ void add_yelling_motion_group(obs_properties_t *props, obs_data_t *settings)
 	obs_properties_add_group(props, kYellingMotionGroup, obs_module_text("YellingMotionGroup"), OBS_GROUP_NORMAL, group);
 }
 
+enum class SettingType { Int, Bool, String, Double };
+
+struct SettingKey {
+	const char *name;
+	SettingType type;
+};
+
+std::vector<SettingKey> backup_keys()
+{
+	std::vector<SettingKey> keys = {
+		{kAudioSource, SettingType::String},
+		{kReleaseDelayMs, SettingType::Int},
+		{kUnloadWhenHidden, SettingType::Bool},
+		{kFlipHorizontal, SettingType::Bool},
+		{kFlipVertical, SettingType::Bool},
+		{kIdleFolder, SettingType::String},
+		{kIdleFps, SettingType::Int},
+		{kIdleMinIntervalMs, SettingType::Int},
+		{kIdleMaxIntervalMs, SettingType::Int},
+		{kYellingMotionOverride, SettingType::Bool},
+	};
+	for (const MotionKeys *motion : {&kMotionKeys, &kYellingMotionKeys}) {
+		keys.push_back({motion->type, SettingType::String});
+		keys.push_back({motion->speed, SettingType::Int});
+		keys.push_back({motion->strength, SettingType::Int});
+	}
+	for (const LevelSpec &spec : kLevels) {
+		keys.push_back({spec.keys.loop_folder, SettingType::String});
+		keys.push_back({spec.keys.loop_fps, SettingType::Int});
+		keys.push_back({spec.keys.blink_folder, SettingType::String});
+		keys.push_back({spec.keys.blink_fps, SettingType::Int});
+		keys.push_back({spec.keys.blink_min_interval_ms, SettingType::Int});
+		keys.push_back({spec.keys.blink_max_interval_ms, SettingType::Int});
+		if (spec.threshold_key) {
+			keys.push_back({spec.threshold_key, SettingType::Double});
+		}
+	}
+	return keys;
+}
+
+void copy_setting(obs_data_t *from, obs_data_t *to, const SettingKey &key)
+{
+	switch (key.type) {
+	case SettingType::Int:
+		obs_data_set_int(to, key.name, obs_data_get_int(from, key.name));
+		break;
+	case SettingType::Bool:
+		obs_data_set_bool(to, key.name, obs_data_get_bool(from, key.name));
+		break;
+	case SettingType::String:
+		obs_data_set_string(to, key.name, obs_data_get_string(from, key.name));
+		break;
+	case SettingType::Double:
+		obs_data_set_double(to, key.name, obs_data_get_double(from, key.name));
+		break;
+	}
+}
+
+std::string with_json_extension(std::string path)
+{
+	const char *ext = os_get_path_extension(path.c_str());
+	if (ext && astrcmpi(ext, ".json") == 0) {
+		return path;
+	}
+	if (ext) {
+		path.resize(ext - path.c_str());
+	}
+	return path + ".json";
+}
+
+bool on_export_settings_modified(obs_properties_t *, obs_property_t *, obs_data_t *settings)
+{
+	return guarded<bool>("export settings", false, [&] {
+		std::string path = obs_data_get_string(settings, kExportSettingsPath);
+		if (path.empty()) {
+			return false;
+		}
+		obs_data_set_string(settings, kExportSettingsPath, "");
+		path = with_json_extension(std::move(path));
+
+		OBSDataAutoRelease out = obs_data_create();
+		for (const SettingKey &key : backup_keys()) {
+			copy_setting(settings, out, key);
+		}
+		if (!obs_data_save_json_pretty_safe(out, path.c_str(), "tmp", "bak")) {
+			log_message(LOG_ERROR, "failed to export settings to " + path);
+		}
+		return true;
+	});
+}
+
+bool on_import_settings_modified(obs_properties_t *, obs_property_t *, obs_data_t *settings)
+{
+	return guarded<bool>("import settings", false, [&] {
+		const std::string path = obs_data_get_string(settings, kImportSettingsPath);
+		if (path.empty()) {
+			return false;
+		}
+		obs_data_set_string(settings, kImportSettingsPath, "");
+
+		OBSDataAutoRelease imported = obs_data_create_from_json_file(path.c_str());
+		if (!imported) {
+			log_message(LOG_ERROR, "failed to import settings from " + path);
+			return true;
+		}
+		for (const SettingKey &key : backup_keys()) {
+			if (obs_data_has_user_value(imported, key.name)) {
+				copy_setting(imported, settings, key);
+			}
+		}
+		return true;
+	});
+}
+
+void add_settings_backup(obs_properties_t *props)
+{
+	obs_property_t *export_path = obs_properties_add_path(props, kExportSettingsPath, obs_module_text("ExportSettings"), OBS_PATH_FILE_SAVE, "JSON (*.json)", nullptr);
+	obs_property_set_modified_callback(export_path, on_export_settings_modified);
+
+	obs_property_t *import_path = obs_properties_add_path(props, kImportSettingsPath, obs_module_text("ImportSettings"), OBS_PATH_FILE, "JSON (*.json)", nullptr);
+	obs_property_set_modified_callback(import_path, on_import_settings_modified);
+}
+
+void add_attribution(obs_properties_t *props)
+{
+	obs_properties_add_text(props, kAttributionDivider, "--------------------------------------------------------------------------", OBS_TEXT_INFO);
+
+	obs_property_t *attribution = obs_properties_add_text(props, kAttributionText, obs_module_text("AttributionText"), OBS_TEXT_INFO);
+	obs_property_text_set_info_word_wrap(attribution, true);
+
+	obs_property_t *github = obs_properties_add_text(props, kGithubInfo, "", OBS_TEXT_INFO);
+	obs_property_text_set_info_type(github, OBS_TEXT_INFO_NORMAL);
+}
+
 void *source_create(obs_data_t *settings, obs_source_t *source)
 {
 	return guarded<void *>("create", nullptr, [&]() -> void * { return new EasyPngTuber(settings, source); });
@@ -751,6 +893,9 @@ void set_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, kIdleFps, kDefaultFps);
 	obs_data_set_default_int(settings, kIdleMinIntervalMs, kDefaultIdleMinIntervalMs);
 	obs_data_set_default_int(settings, kIdleMaxIntervalMs, kDefaultIdleMaxIntervalMs);
+	obs_data_set_default_string(settings, kGithubInfo, kGithubInfoHtml);
+	obs_data_set_default_string(settings, kExportSettingsPath, "");
+	obs_data_set_default_string(settings, kImportSettingsPath, "");
 	obs_data_set_default_bool(settings, kYellingMotionOverride, false);
 	set_motion_defaults(settings, kMotionKeys);
 	set_motion_defaults(settings, kYellingMotionKeys);
@@ -811,6 +956,8 @@ obs_properties_t *build_properties(void *data)
 
 	add_motion_group(props);
 	add_yelling_motion_group(props, settings);
+	add_settings_backup(props);
+	add_attribution(props);
 
 	return props;
 }
