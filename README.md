@@ -31,18 +31,23 @@ An easy to use plugin for OBS to allow you to add an animated PNG avatar to your
 Animation Examples:
 
 Pulse
+
 <img width="400" height="349" alt="pulse animation" src="https://github.com/user-attachments/assets/ab1ff189-3a63-439c-8b1b-8fb3cb201aeb" />
 
 Squash and Stretch
+
 <img width="400" height="345" alt="squash and stretch animation" src="https://github.com/user-attachments/assets/98d08a84-36b9-4976-b7ed-007d32e97616" />
 
 Sway
+
 <img width="400" height="345" alt="sway animation" src="https://github.com/user-attachments/assets/4f656a1e-4654-4476-b85d-4e6bbded370d" />
 
 Up and Down
+
 <img width="400" height="345" alt="up and down animation" src="https://github.com/user-attachments/assets/33ad4dba-1cbf-429a-aaac-5bc489fb057a" />
 
 Transition Between Talking and Yelling
+
 <img width="400" height="354" alt="yell animation 3" src="https://github.com/user-attachments/assets/d61e03f1-de56-499d-b65a-ac2860c82e58" />
 
 
