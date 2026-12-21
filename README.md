@@ -107,7 +107,7 @@ Make sure that the whole bounding box is still within the canvas borders after c
 
 ## I installed the plugin properly but i dont see Easy PNGTuber as a source?
 
-Then most likely Windows Defender has "blocked" the easy-pngtuber.dll file. You can unblock this by going to the installation directory, most likely something like `C:\ProgramData\obs-studio\plugins\easy-pngtuber`, right clicking the `easy-pngtuber.dll` file, selecting `Properties`, and then clicking `Unblock`, and then `Apply`. Then close OBS and reopen it, and the plugin should work.
+Most likely Windows Defender has "blocked" the easy-pngtuber.dll file. You can unblock this by going to the installation directory, probably something like `C:\ProgramData\obs-studio\plugins\easy-pngtuber`, right clicking the `easy-pngtuber.dll` file, selecting `Properties`, and then clicking `Unblock`, and then `Apply`. Then close OBS and reopen it, and the plugin should work.
 
 This is an example of what the "Unblock" option looks like:
 
