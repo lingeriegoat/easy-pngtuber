@@ -13,15 +13,23 @@ jobs:
     name: Windows
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Remove stale dependencies
         shell: bash
         run: rm -rf .deps
       - id: meta
         run: echo "version=$((Get-Content buildspec.json | ConvertFrom-Json).version)" >> $env:GITHUB_OUTPUT
-      - run: cmake --preset windows-x64
+      - name: Configure
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            cmake --preset windows-x64 && exit 0
+            echo "Configure failed (attempt $attempt of 3), retrying in 30s" >&2
+            sleep 30
+          done
+          exit 1
       - run: cmake --build --preset windows-x64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: easy-pngtuber-${{ steps.meta.outputs.version }}-windows-x64
           path: build_x64/package/RelWithDebInfo/stage
@@ -30,14 +38,22 @@ jobs:
     name: Linux
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - id: meta
         run: echo "version=$(jq -r .version buildspec.json)" >> "$GITHUB_OUTPUT"
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config git
-      - run: cmake --preset ubuntu-x86_64
+      - name: Configure
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            cmake --preset ubuntu-x86_64 && exit 0
+            echo "Configure failed (attempt $attempt of 3), retrying in 30s" >&2
+            sleep 30
+          done
+          exit 1
       - run: cmake --build --preset ubuntu-x86_64
       - name: Stage
         run: |
@@ -45,7 +61,7 @@ jobs:
           mkdir -p "stage/${name}/bin/64bit"
           cp "$(find build_x86_64 -name "${name}.so" | head -n1)" "stage/${name}/bin/64bit/"
           cp -r data "stage/${name}/data"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: easy-pngtuber-${{ steps.meta.outputs.version }}-linux-x86_64
           path: stage
@@ -54,20 +70,28 @@ jobs:
     name: macOS
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Remove stale dependencies
         shell: bash
         run: rm -rf .deps
       - id: meta
         run: echo "version=$(jq -r .version buildspec.json)" >> "$GITHUB_OUTPUT"
-      - run: cmake --preset macos
+      - name: Configure
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            cmake --preset macos && exit 0
+            echo "Configure failed (attempt $attempt of 3), retrying in 30s" >&2
+            sleep 30
+          done
+          exit 1
       - run: cmake --build --preset macos
       - name: Stage
         run: |
           name=$(jq -r .name buildspec.json)
           mkdir stage
           ditto "$(find build_macos -type d -name "${name}.plugin" | head -n1)" "stage/${name}.plugin"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: easy-pngtuber-${{ steps.meta.outputs.version }}-macos-universal
           path: stage
