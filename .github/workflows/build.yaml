@@ -3,7 +3,6 @@ name: Build
 on:
   push:
     branches: [main, master]
-    tags: ['*']
   workflow_dispatch:
 
 permissions:
@@ -18,36 +17,38 @@ jobs:
       - name: Remove stale dependencies
         shell: bash
         run: rm -rf .deps
+      - id: meta
+        run: echo "version=$((Get-Content buildspec.json | ConvertFrom-Json).version)" >> $env:GITHUB_OUTPUT
       - run: cmake --preset windows-x64
       - run: cmake --build --preset windows-x64
       - uses: actions/upload-artifact@v4
         with:
-          name: easy-pngtuber-windows-x64
-          path: build_x64/package/RelWithDebInfo/*.zip
+          name: easy-pngtuber-${{ steps.meta.outputs.version }}-windows-x64
+          path: build_x64/package/RelWithDebInfo/stage
 
   linux:
     name: Linux
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - id: meta
+        run: echo "version=$(jq -r .version buildspec.json)" >> "$GITHUB_OUTPUT"
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config git
       - run: cmake --preset ubuntu-x86_64
       - run: cmake --build --preset ubuntu-x86_64
-      - name: Package
+      - name: Stage
         run: |
           name=$(jq -r .name buildspec.json)
-          version=$(jq -r .version buildspec.json)
           mkdir -p "stage/${name}/bin/64bit"
           cp "$(find build_x86_64 -name "${name}.so" | head -n1)" "stage/${name}/bin/64bit/"
           cp -r data "stage/${name}/data"
-          tar -czf "${name}-${version}-linux-x86_64.tar.gz" -C stage "${name}"
       - uses: actions/upload-artifact@v4
         with:
-          name: easy-pngtuber-linux-x86_64
-          path: "*.tar.gz"
+          name: easy-pngtuber-${{ steps.meta.outputs.version }}-linux-x86_64
+          path: stage
 
   macos:
     name: macOS
@@ -57,15 +58,16 @@ jobs:
       - name: Remove stale dependencies
         shell: bash
         run: rm -rf .deps
+      - id: meta
+        run: echo "version=$(jq -r .version buildspec.json)" >> "$GITHUB_OUTPUT"
       - run: cmake --preset macos
       - run: cmake --build --preset macos
-      - name: Package
+      - name: Stage
         run: |
           name=$(jq -r .name buildspec.json)
-          version=$(jq -r .version buildspec.json)
-          bundle="$(find build_macos -type d -name "${name}.plugin" | head -n1)"
-          ditto -c -k --keepParent "${bundle}" "${name}-${version}-macos-universal.zip"
+          mkdir stage
+          ditto "$(find build_macos -type d -name "${name}.plugin" | head -n1)" "stage/${name}.plugin"
       - uses: actions/upload-artifact@v4
         with:
-          name: easy-pngtuber-macos-universal
-          path: "*.zip"
+          name: easy-pngtuber-${{ steps.meta.outputs.version }}-macos-universal
+          path: stage
