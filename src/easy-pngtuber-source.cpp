@@ -29,6 +29,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <util/platform.h>
 
 #include <algorithm>
+#include <initializer_list>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -138,6 +139,61 @@ constexpr const char *kYellingMotionOverride = "yelling_motion_override";
 constexpr const char *kYellingMotionGroup = "yelling_motion_group";
 constexpr const char *kExportSettingsPath = "export_settings_path";
 constexpr const char *kImportSettingsPath = "import_settings_path";
+constexpr const char *kIdleGreyEnabled = "idle_grey_enabled";
+constexpr const char *kIdleGreyStrength = "idle_grey_strength";
+constexpr const char *kIdleGreyDimness = "idle_grey_dimness";
+constexpr const char *kIdleGreyDelayMs = "idle_grey_delay_ms";
+constexpr const char *kIdleGreySmooth = "idle_grey_smooth";
+constexpr const char *kIdleGreyTransitionMs = "idle_grey_transition_ms";
+constexpr const char *kIdleGreyGroup = "idle_grey_group";
+constexpr int kDefaultIdleGreyStrength = 100;
+constexpr int kDefaultIdleGreyDimness = 30;
+constexpr int kDefaultIdleGreyDelayMs = 1000;
+constexpr int kMaxIdleGreyDelayMs = 5000;
+constexpr int kDefaultIdleGreyTransitionMs = 200;
+constexpr int kMaxIdleGreyTransitionMs = 2000;
+constexpr const char *kIdleEffect = R"effect(
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float grey_amount;
+uniform float dim_amount;
+
+sampler_state def_sampler {
+	Filter = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertInOut {
+	float4 pos : POSITION;
+	float2 uv : TEXCOORD0;
+};
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+	VertInOut vert_out;
+	vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv = vert_in.uv;
+	return vert_out;
+}
+
+float4 PSIdle(VertInOut vert_in) : TARGET
+{
+	float4 rgba = image.Sample(def_sampler, vert_in.uv);
+	float luma = dot(rgba.rgb, float3(0.2126, 0.7152, 0.0722));
+	rgba.rgb = lerp(rgba.rgb, float3(luma, luma, luma), grey_amount) * (1.0 - dim_amount);
+	return rgba;
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(vert_in);
+		pixel_shader = PSIdle(vert_in);
+	}
+}
+)effect";
 constexpr const char *kAttributionDivider = "attribution_divider";
 constexpr const char *kAttributionText = "attribution_text";
 constexpr const char *kGithubInfo = "github_info";
@@ -197,6 +253,11 @@ PoseConfig read_pose_config(obs_data_t *settings, const PoseKeys &keys)
 	return config;
 }
 
+float read_percent(obs_data_t *settings, const char *key)
+{
+	return static_cast<float>(std::clamp<long long>(obs_data_get_int(settings, key), 0, 100)) / 100.0f;
+}
+
 MotionConfig read_motion_config(obs_data_t *settings, const MotionKeys &keys)
 {
 	MotionConfig config;
@@ -248,11 +309,20 @@ public:
 		update(settings);
 	}
 
+	~EasyPngTuber()
+	{
+		if (idle_effect_) {
+			obs_enter_graphics();
+			gs_effect_destroy(idle_effect_);
+			obs_leave_graphics();
+		}
+	}
+
 	void update(obs_data_t *settings, bool force_reload = false);
 	void reload();
 	obs_source_t *source() const { return source_; }
 	void tick(float seconds);
-	void render(gs_effect_t *effect);
+	void render();
 
 	bool is_over_limit(const std::string &folder) const
 	{
@@ -282,6 +352,7 @@ private:
 	size_t detect_level(float peak_db) const;
 	void update_held_level(float peak_db, double seconds);
 	Pose *select_pose();
+	gs_effect_t *idle_effect();
 
 	std::mutex update_mutex_;
 	mutable std::mutex mutex_;
@@ -294,6 +365,15 @@ private:
 	Motion motion_;
 	bool flip_horizontal_ = false;
 	bool flip_vertical_ = false;
+	bool idle_grey_enabled_ = false;
+	float idle_grey_strength_ = 0.0f;
+	float idle_dimness_ = 0.0f;
+	double idle_delay_s_ = kDefaultIdleGreyDelayMs / 1000.0;
+	double idle_elapsed_s_ = 0.0;
+	double idle_transition_s_ = 0.0;
+	float idle_blend_ = 0.0f;
+	gs_effect_t *idle_effect_ = nullptr;
+	bool idle_effect_failed_ = false;
 
 	std::string audio_source_name_;
 	double audio_refresh_s_ = 0.0;
@@ -388,6 +468,13 @@ void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 	motion_.configure(motion, yelling_motion);
 	flip_horizontal_ = obs_data_get_bool(settings, kFlipHorizontal);
 	flip_vertical_ = obs_data_get_bool(settings, kFlipVertical);
+	idle_grey_enabled_ = obs_data_get_bool(settings, kIdleGreyEnabled);
+	idle_grey_strength_ = read_percent(settings, kIdleGreyStrength);
+	idle_dimness_ = read_percent(settings, kIdleGreyDimness);
+	idle_delay_s_ = std::clamp<long long>(obs_data_get_int(settings, kIdleGreyDelayMs), 0, kMaxIdleGreyDelayMs) / 1000.0;
+	idle_transition_s_ = obs_data_get_bool(settings, kIdleGreySmooth)
+				     ? std::clamp<long long>(obs_data_get_int(settings, kIdleGreyTransitionMs), 0, kMaxIdleGreyTransitionMs) / 1000.0
+				     : 0.0;
 }
 
 void EasyPngTuber::sync_image_residency(bool showing)
@@ -519,6 +606,14 @@ void EasyPngTuber::tick(float seconds)
 	std::lock_guard lock(mutex_);
 
 	update_held_level(peak_db, seconds);
+	idle_elapsed_s_ = held_level_ == kIdle ? idle_elapsed_s_ + seconds : 0.0;
+	const float grey_target = idle_grey_enabled_ && held_level_ == kIdle && idle_elapsed_s_ >= idle_delay_s_ ? 1.0f : 0.0f;
+	if (idle_transition_s_ > 0.0) {
+		const float step = static_cast<float>(seconds / idle_transition_s_);
+		idle_blend_ += std::clamp(grey_target - idle_blend_, -step, step);
+	} else {
+		idle_blend_ = grey_target;
+	}
 
 	Pose *target = select_pose();
 	if (target != active_) {
@@ -529,18 +624,39 @@ void EasyPngTuber::tick(float seconds)
 	motion_.tick(seconds, held_level_ != kIdle, held_level_ == kYelling);
 }
 
-void EasyPngTuber::render(gs_effect_t *effect)
+gs_effect_t *EasyPngTuber::idle_effect()
+{
+	if (!idle_effect_ && !idle_effect_failed_) {
+		char *error = nullptr;
+		idle_effect_ = gs_effect_create(kIdleEffect, "easy-pngtuber-idle.effect", &error);
+		if (!idle_effect_) {
+			idle_effect_failed_ = true;
+			log_message(LOG_ERROR, std::string("idle effect failed: ") + (error ? error : "unknown error"));
+		}
+		bfree(error);
+	}
+	return idle_effect_;
+}
+
+void EasyPngTuber::render()
 {
 	std::lock_guard lock(mutex_);
 
-	if (!effect || !active_ || !active_->has_frames()) {
+	if (!active_ || !active_->has_frames()) {
 		return;
 	}
 
 	gs_texture_t *texture = active_->current_texture();
-	gs_eparam_t *image = gs_effect_get_param_by_name(effect, "image");
+	gs_effect_t *grey_effect = idle_blend_ > 0.0f ? idle_effect() : nullptr;
+	gs_effect_t *effect = grey_effect ? grey_effect : obs_get_base_effect(OBS_EFFECT_DEFAULT);
+	gs_eparam_t *image = effect ? gs_effect_get_param_by_name(effect, "image") : nullptr;
 	if (!texture || !image) {
 		return;
+	}
+
+	if (grey_effect) {
+		gs_effect_set_float(gs_effect_get_param_by_name(effect, "grey_amount"), idle_grey_strength_ * idle_blend_);
+		gs_effect_set_float(gs_effect_get_param_by_name(effect, "dim_amount"), idle_dimness_ * idle_blend_);
 	}
 
 	const uint32_t texture_width = gs_texture_get_width(texture);
@@ -568,7 +684,9 @@ void EasyPngTuber::render(gs_effect_t *effect)
 	gs_matrix_translate3f(-static_cast<float>(texture_width) / 2.0f,
 			      padding.y + (static_cast<float>(height_) - static_cast<float>(texture_height)) / 2.0f - pivot_y,
 			      0.0f);
-	gs_draw_sprite(texture, 0, texture_width, texture_height);
+	while (gs_effect_loop(effect, "Draw")) {
+		gs_draw_sprite(texture, 0, texture_width, texture_height);
+	}
 	gs_matrix_pop();
 
 	gs_blend_state_pop();
@@ -707,10 +825,10 @@ void add_motion_group(obs_properties_t *props)
 	obs_properties_add_group(props, kMotionGroup, obs_module_text("MotionGroup"), OBS_GROUP_NORMAL, group);
 }
 
-bool set_yelling_options_enabled(obs_properties_t *group, bool enabled)
+bool set_options_enabled(obs_properties_t *group, std::initializer_list<const char *> keys, bool enabled)
 {
 	bool changed = false;
-	for (const char *key : {kYellingMotionKeys.type, kYellingMotionKeys.speed, kYellingMotionKeys.strength}) {
+	for (const char *key : keys) {
 		obs_property_t *property = obs_properties_get(group, key);
 		if (property && obs_property_enabled(property) != enabled) {
 			obs_property_set_enabled(property, enabled);
@@ -718,6 +836,11 @@ bool set_yelling_options_enabled(obs_properties_t *group, bool enabled)
 		}
 	}
 	return changed;
+}
+
+bool set_yelling_options_enabled(obs_properties_t *group, bool enabled)
+{
+	return set_options_enabled(group, {kYellingMotionKeys.type, kYellingMotionKeys.speed, kYellingMotionKeys.strength}, enabled);
 }
 
 bool on_yelling_override_modified(obs_properties_t *group, obs_property_t *, obs_data_t *settings)
@@ -756,6 +879,12 @@ std::vector<SettingKey> backup_keys()
 		{kIdleMinIntervalMs, SettingType::Int},
 		{kIdleMaxIntervalMs, SettingType::Int},
 		{kYellingMotionOverride, SettingType::Bool},
+		{kIdleGreyEnabled, SettingType::Bool},
+		{kIdleGreyStrength, SettingType::Int},
+		{kIdleGreyDimness, SettingType::Int},
+		{kIdleGreyDelayMs, SettingType::Int},
+		{kIdleGreySmooth, SettingType::Bool},
+		{kIdleGreyTransitionMs, SettingType::Int},
 	};
 	for (const MotionKeys *motion : {&kMotionKeys, &kYellingMotionKeys}) {
 		keys.push_back({motion->type, SettingType::String});
@@ -850,6 +979,40 @@ bool on_import_settings_modified(obs_properties_t *, obs_property_t *, obs_data_
 	});
 }
 
+bool update_idle_grey_options(obs_properties_t *group, obs_data_t *settings)
+{
+	const bool enabled = obs_data_get_bool(settings, kIdleGreyEnabled);
+	const bool smooth = enabled && obs_data_get_bool(settings, kIdleGreySmooth);
+	const bool options_changed = set_options_enabled(group, {kIdleGreyStrength, kIdleGreyDimness, kIdleGreyDelayMs, kIdleGreySmooth}, enabled);
+	const bool transition_changed = set_options_enabled(group, {kIdleGreyTransitionMs}, smooth);
+	return options_changed || transition_changed;
+}
+
+bool on_idle_grey_modified(obs_properties_t *group, obs_property_t *, obs_data_t *settings)
+{
+	return update_idle_grey_options(group, settings);
+}
+
+void add_idle_grey_group(obs_properties_t *props, obs_data_t *settings)
+{
+	obs_properties_t *group = obs_properties_create();
+	obs_property_t *toggle = obs_properties_add_bool(group, kIdleGreyEnabled, obs_module_text("IdleGreyEnabled"));
+	obs_property_set_modified_callback(toggle, on_idle_grey_modified);
+
+	obs_property_t *strength = obs_properties_add_int_slider(group, kIdleGreyStrength, obs_module_text("IdleGreyStrength"), 0, 100, 1);
+	obs_property_int_set_suffix(strength, "%");
+	obs_property_t *dimness = obs_properties_add_int_slider(group, kIdleGreyDimness, obs_module_text("IdleGreyDimness"), 0, 100, 1);
+	obs_property_int_set_suffix(dimness, "%");
+	obs_properties_add_int_slider(group, kIdleGreyDelayMs, obs_module_text("IdleGreyDelay"), 0, kMaxIdleGreyDelayMs, 1);
+
+	obs_property_t *smooth = obs_properties_add_bool(group, kIdleGreySmooth, obs_module_text("IdleGreySmooth"));
+	obs_property_set_modified_callback(smooth, on_idle_grey_modified);
+	obs_properties_add_int_slider(group, kIdleGreyTransitionMs, obs_module_text("IdleGreyTransition"), 0, kMaxIdleGreyTransitionMs, 1);
+
+	update_idle_grey_options(group, settings);
+	obs_properties_add_group(props, kIdleGreyGroup, obs_module_text("IdleGreyGroup"), OBS_GROUP_NORMAL, group);
+}
+
 void add_settings_backup(obs_properties_t *props)
 {
 	obs_property_t *export_path = obs_properties_add_path(props, kExportSettingsPath, obs_module_text("ExportSettings"), OBS_PATH_FILE_SAVE, "JSON (*.json)", nullptr);
@@ -897,6 +1060,12 @@ void set_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, kExportSettingsPath, "");
 	obs_data_set_default_string(settings, kImportSettingsPath, "");
 	obs_data_set_default_bool(settings, kYellingMotionOverride, false);
+	obs_data_set_default_bool(settings, kIdleGreyEnabled, false);
+	obs_data_set_default_int(settings, kIdleGreyStrength, kDefaultIdleGreyStrength);
+	obs_data_set_default_int(settings, kIdleGreyDimness, kDefaultIdleGreyDimness);
+	obs_data_set_default_int(settings, kIdleGreyDelayMs, kDefaultIdleGreyDelayMs);
+	obs_data_set_default_bool(settings, kIdleGreySmooth, true);
+	obs_data_set_default_int(settings, kIdleGreyTransitionMs, kDefaultIdleGreyTransitionMs);
 	set_motion_defaults(settings, kMotionKeys);
 	set_motion_defaults(settings, kYellingMotionKeys);
 	for (const LevelSpec &spec : kLevels) {
@@ -915,17 +1084,17 @@ obs_properties_t *build_properties(void *data)
 	const PropertyContext context{settings, static_cast<const EasyPngTuber *>(data)};
 
 	obs_properties_t *general = obs_properties_create();
-	obs_properties_add_bool(general, kFlipHorizontal, obs_module_text("FlipHorizontal"));
-	obs_properties_add_bool(general, kFlipVertical, obs_module_text("FlipVertical"));
-	obs_property_t *reload = obs_properties_add_button2(general, kReloadImages, obs_module_text("ReloadImages"), on_reload_clicked, data);
-	obs_property_set_long_description(reload, obs_module_text("ReloadImagesTooltip"));
-	obs_property_t *unload = obs_properties_add_bool(general, kUnloadWhenHidden, obs_module_text("UnloadWhenHidden"));
-	obs_property_set_long_description(unload, obs_module_text("UnloadWhenHiddenTooltip"));
-	obs_properties_add_group(props, kGeneralGroup, obs_module_text("GeneralGroup"), OBS_GROUP_NORMAL, general);
-
-	obs_property_t *sources = obs_properties_add_list(props, kAudioSource, obs_module_text("Microphone"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_t *sources = obs_properties_add_list(general, kAudioSource, obs_module_text("Microphone"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(sources, obs_module_text("DefaultMicAux"), "");
 	obs_enum_sources(add_audio_source, sources);
+	obs_properties_add_bool(general, kFlipHorizontal, obs_module_text("FlipHorizontal"));
+	obs_properties_add_bool(general, kFlipVertical, obs_module_text("FlipVertical"));
+	obs_property_t *unload = obs_properties_add_bool(general, kUnloadWhenHidden, obs_module_text("UnloadWhenHidden"));
+	obs_property_set_long_description(unload, obs_module_text("UnloadWhenHiddenTooltip"));
+	obs_property_t *reload = obs_properties_add_button2(general, kReloadImages, obs_module_text("ReloadImages"), on_reload_clicked, data);
+	obs_property_set_long_description(reload, obs_module_text("ReloadImagesTooltip"));
+	obs_properties_add_group(props, kGeneralGroup, obs_module_text("GeneralGroup"), OBS_GROUP_NORMAL, general);
+	add_idle_grey_group(props, settings);
 
 	for (size_t level = kNormal; level < kLevelCount; ++level) {
 		const LevelSpec &spec = kLevels[level];
@@ -935,7 +1104,7 @@ obs_properties_t *build_properties(void *data)
 		obs_property_set_long_description(threshold, obs_module_text("ThresholdTooltip"));
 
 		if (level == kNormal) {
-			obs_property_t *release = obs_properties_add_int_slider(activation, kReleaseDelayMs, obs_module_text("ReleaseDelay"), kMinReleaseDelayMs, kMaxReleaseDelayMs, 10);
+			obs_property_t *release = obs_properties_add_int_slider(activation, kReleaseDelayMs, obs_module_text("ReleaseDelay"), kMinReleaseDelayMs, kMaxReleaseDelayMs, 1);
 			obs_property_set_long_description(release, obs_module_text("ReleaseDelayTooltip"));
 		}
 
@@ -977,9 +1146,9 @@ void source_video_tick(void *data, float seconds)
 	with_tuber(data, "tick", [&](EasyPngTuber &tuber) { tuber.tick(seconds); });
 }
 
-void source_video_render(void *data, gs_effect_t *effect)
+void source_video_render(void *data, gs_effect_t *)
 {
-	with_tuber(data, "render", [&](EasyPngTuber &tuber) { tuber.render(effect); });
+	with_tuber(data, "render", [&](EasyPngTuber &tuber) { tuber.render(); });
 }
 
 uint32_t source_get_width(void *data)
@@ -999,7 +1168,7 @@ void register_easy_pngtuber_source()
 	obs_source_info info = {};
 	info.id = "easy_pngtuber_source";
 	info.type = OBS_SOURCE_TYPE_INPUT;
-	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_SRGB;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB;
 	info.icon_type = OBS_ICON_TYPE_IMAGE;
 	info.get_name = source_get_name;
 	info.create = source_create;
