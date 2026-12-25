@@ -33,6 +33,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <initializer_list>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <cstdint>
 #include <limits>
 #include <mutex>
@@ -129,6 +130,7 @@ constexpr const char *kIdleMinIntervalMs = "base_idle_min_interval_ms";
 constexpr const char *kIdleMaxIntervalMs = "base_idle_max_interval_ms";
 constexpr const char *kIdleGroup = "base_idle_group";
 constexpr const char *kReloadImages = "reload_images";
+constexpr const char *kClearSuffix = "_clear";
 constexpr const char *kGeneralGroup = "general_group";
 constexpr const char *kFlipHorizontal = "flip_horizontal";
 constexpr const char *kFlipVertical = "flip_vertical";
@@ -880,8 +882,10 @@ void EasyPngTuber::render()
 
 struct PropertyContext {
 	obs_data_t *settings;
-	const EasyPngTuber *tuber;
+	EasyPngTuber *tuber;
 };
+
+bool on_clear_folder_clicked(obs_properties_t *, obs_property_t *button, void *data);
 
 bool on_folder_modified(obs_properties_t *, obs_property_t *, obs_data_t *)
 {
@@ -894,6 +898,7 @@ obs_properties_t *add_animation_group(obs_properties_t *parent, const PropertyCo
 	obs_properties_t *group = obs_properties_create();
 	obs_property_t *folder = obs_properties_add_path(group, folder_id, obs_module_text("Folder"), OBS_PATH_DIRECTORY, nullptr, nullptr);
 	obs_property_set_modified_callback(folder, on_folder_modified);
+	obs_properties_add_button2(group, (std::string(folder_id) + kClearSuffix).c_str(), obs_module_text("ClearFolder"), on_clear_folder_clicked, context.tuber);
 
 	const bool over_limit = context.tuber && context.tuber->is_over_limit(obs_data_get_string(context.settings, folder_id));
 	obs_property_t *error = obs_properties_add_text(group, error_key(folder_id).c_str(), "", OBS_TEXT_INFO);
@@ -976,6 +981,18 @@ void with_tuber(void *data, const char *where, Fn &&fn)
 	}
 }
 
+bool on_clear_folder_clicked(obs_properties_t *, obs_property_t *button, void *data)
+{
+	std::string folder_id = obs_property_name(button);
+	folder_id.resize(folder_id.size() - std::strlen(kClearSuffix));
+	with_tuber(data, "clear folder", [&](EasyPngTuber &tuber) {
+		OBSDataAutoRelease settings = obs_source_get_settings(tuber.source());
+		obs_data_set_string(settings, folder_id.c_str(), "");
+		obs_source_update(tuber.source(), settings);
+	});
+	return true;
+}
+
 bool on_reload_clicked(obs_properties_t *, obs_property_t *, void *data)
 {
 	with_tuber(data, "reload", [](EasyPngTuber &tuber) { tuber.reload(); });
@@ -1024,6 +1041,19 @@ bool set_options_enabled(obs_properties_t *group, const std::vector<const char *
 		obs_property_t *property = obs_properties_get(group, key);
 		if (property && obs_property_enabled(property) != enabled) {
 			obs_property_set_enabled(property, enabled);
+			changed = true;
+		}
+	}
+	return changed;
+}
+
+bool set_options_visible(obs_properties_t *group, const std::vector<const char *> &keys, bool visible)
+{
+	bool changed = false;
+	for (const char *key : keys) {
+		obs_property_t *property = obs_properties_get(group, key);
+		if (property && obs_property_visible(property) != visible) {
+			obs_property_set_visible(property, visible);
 			changed = true;
 		}
 	}
@@ -1183,8 +1213,8 @@ bool update_idle_grey_options(obs_properties_t *group, obs_data_t *settings)
 {
 	const bool enabled = obs_data_get_bool(settings, kIdleGreyEnabled);
 	const bool smooth = enabled && obs_data_get_bool(settings, kIdleGreySmooth);
-	const bool options_changed = set_options_enabled(group, {kIdleGreyStrength, kIdleGreyDimness, kIdleGreyDelayMs, kIdleGreySmooth}, enabled);
-	const bool transition_changed = set_options_enabled(group, {kIdleGreyTransitionMs}, smooth);
+	const bool options_changed = set_options_visible(group, {kIdleGreyStrength, kIdleGreyDimness, kIdleGreyDelayMs, kIdleGreySmooth}, enabled);
+	const bool transition_changed = set_options_visible(group, {kIdleGreyTransitionMs}, smooth);
 	return options_changed || transition_changed;
 }
 
@@ -1232,14 +1262,13 @@ void add_color_options(obs_properties_t *group, const ColorKeys &keys)
 	obs_properties_add_int_slider(group, keys.pulse_speed.c_str(), obs_module_text("ColorPulseSpeed"), kMinMotionSpeed, kMaxMotionSpeed, 1);
 }
 
-bool set_group_state(obs_properties_t *parent, const char *id, bool visible, bool enabled)
+bool set_group_visible(obs_properties_t *parent, const char *id, bool visible)
 {
 	obs_property_t *group = obs_properties_get(parent, id);
-	if (!group || (obs_property_visible(group) == visible && obs_property_enabled(group) == enabled)) {
+	if (!group || obs_property_visible(group) == visible) {
 		return false;
 	}
 	obs_property_set_visible(group, visible);
-	obs_property_set_enabled(group, enabled);
 	return true;
 }
 
@@ -1247,10 +1276,10 @@ bool update_color_options(obs_properties_t *group, obs_data_t *settings)
 {
 	const bool enabled = obs_data_get_bool(settings, kColorEnabled);
 	const bool per_state = obs_data_get_bool(settings, kColorPerState);
-	bool changed = set_options_enabled(group, color_keys(0).all(), enabled && !per_state);
-	changed = set_options_enabled(group, {kColorPerState, kColorTransitionMs}, enabled) || changed;
+	bool changed = set_options_visible(group, color_keys(0).all(), enabled && !per_state);
+	changed = set_options_visible(group, {kColorPerState, kColorTransitionMs}, enabled) || changed;
 	for (size_t level = 0; level < kLevelCount; ++level) {
-		changed = set_group_state(group, kColorSets[level + 1].group_id, per_state, enabled && per_state) || changed;
+		changed = set_group_visible(group, kColorSets[level + 1].group_id, enabled && per_state) || changed;
 	}
 	return changed;
 }
@@ -1363,7 +1392,7 @@ obs_properties_t *build_properties(void *data)
 	obs_properties_t *props = obs_properties_create();
 
 	OBSDataAutoRelease settings = data ? obs_source_get_settings(static_cast<EasyPngTuber *>(data)->source()) : obs_data_create();
-	const PropertyContext context{settings, static_cast<const EasyPngTuber *>(data)};
+	const PropertyContext context{settings, static_cast<EasyPngTuber *>(data)};
 
 	obs_properties_t *general = obs_properties_create();
 	obs_property_t *sources = obs_properties_add_list(general, kAudioSource, obs_module_text("Microphone"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -1376,8 +1405,6 @@ obs_properties_t *build_properties(void *data)
 	obs_property_t *reload = obs_properties_add_button2(general, kReloadImages, obs_module_text("ReloadImages"), on_reload_clicked, data);
 	obs_property_set_long_description(reload, obs_module_text("ReloadImagesTooltip"));
 	obs_properties_add_group(props, kGeneralGroup, obs_module_text("GeneralGroup"), OBS_GROUP_NORMAL, general);
-	add_idle_grey_group(props, settings);
-	add_color_group(props, settings);
 
 	for (size_t level = kNormal; level < kLevelCount; ++level) {
 		const LevelSpec &spec = kLevels[level];
@@ -1408,6 +1435,8 @@ obs_properties_t *build_properties(void *data)
 
 	add_motion_group(props);
 	add_yelling_motion_group(props, settings);
+	add_idle_grey_group(props, settings);
+	add_color_group(props, settings);
 	add_settings_backup(props);
 	add_attribution(props);
 
