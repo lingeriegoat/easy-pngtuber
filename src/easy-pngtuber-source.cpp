@@ -25,6 +25,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include <obs-module.h>
 #include <obs.hpp>
+#include <graphics/srgb.h>
 #include <util/dstr.h>
 #include <util/platform.h>
 
@@ -152,11 +153,18 @@ constexpr int kDefaultIdleGreyDelayMs = 1000;
 constexpr int kMaxIdleGreyDelayMs = 5000;
 constexpr int kDefaultIdleGreyTransitionMs = 200;
 constexpr int kMaxIdleGreyTransitionMs = 2000;
-constexpr const char *kIdleEffect = R"effect(
+constexpr const char *kAvatarEffect = R"effect(
 uniform float4x4 ViewProj;
 uniform texture2d image;
 uniform float grey_amount;
 uniform float dim_amount;
+uniform float3 tint_color;
+uniform float tint_amount;
+uniform float brightness;
+uniform float opacity;
+uniform float hue_cos;
+uniform float hue_sin;
+uniform float saturation;
 
 sampler_state def_sampler {
 	Filter = Linear;
@@ -177,12 +185,25 @@ VertInOut VSDefault(VertInOut vert_in)
 	return vert_out;
 }
 
-float4 PSIdle(VertInOut vert_in) : TARGET
+float4 PSAvatar(VertInOut vert_in) : TARGET
 {
 	float4 rgba = image.Sample(def_sampler, vert_in.uv);
-	float luma = dot(rgba.rgb, float3(0.2126, 0.7152, 0.0722));
-	rgba.rgb = lerp(rgba.rgb, float3(luma, luma, luma), grey_amount) * (1.0 - dim_amount);
-	return rgba;
+	float3 rgb = rgba.rgb;
+
+	float3 hue_r = float3(0.213 + hue_cos * 0.787 - hue_sin * 0.213, 0.715 - hue_cos * 0.715 - hue_sin * 0.715, 0.072 - hue_cos * 0.072 + hue_sin * 0.928);
+	float3 hue_g = float3(0.213 - hue_cos * 0.213 + hue_sin * 0.143, 0.715 + hue_cos * 0.285 + hue_sin * 0.140, 0.072 - hue_cos * 0.072 - hue_sin * 0.283);
+	float3 hue_b = float3(0.213 - hue_cos * 0.213 - hue_sin * 0.787, 0.715 - hue_cos * 0.715 + hue_sin * 0.715, 0.072 + hue_cos * 0.928 + hue_sin * 0.072);
+	rgb = float3(dot(rgb, hue_r), dot(rgb, hue_g), dot(rgb, hue_b));
+
+	float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+	rgb = max(lerp(float3(luma, luma, luma), rgb, saturation), 0.0);
+	rgb = lerp(rgb, tint_color * rgba.a, tint_amount);
+	rgb = rgb * brightness;
+
+	luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+	rgb = lerp(rgb, float3(luma, luma, luma), grey_amount) * (1.0 - dim_amount);
+
+	return float4(rgb, rgba.a) * opacity;
 }
 
 technique Draw
@@ -190,10 +211,19 @@ technique Draw
 	pass
 	{
 		vertex_shader = VSDefault(vert_in);
-		pixel_shader = PSIdle(vert_in);
+		pixel_shader = PSAvatar(vert_in);
 	}
 }
 )effect";
+constexpr const char *kColorEnabled = "color_enabled";
+constexpr const char *kColorPerState = "color_per_state";
+constexpr const char *kColorTransitionMs = "color_transition_ms";
+constexpr const char *kColorGroup = "color_group";
+constexpr int kDefaultColorTransitionMs = 200;
+constexpr int kMaxColorTransitionMs = 2000;
+constexpr int kDefaultColorPulseSpeed = 20;
+constexpr long long kDefaultTintColor = 0xFF0000FF;
+constexpr double kTwoPi = 6.283185307179586;
 constexpr const char *kAttributionDivider = "attribution_divider";
 constexpr const char *kAttributionText = "attribution_text";
 constexpr const char *kGithubInfo = "github_info";
@@ -253,9 +283,132 @@ PoseConfig read_pose_config(obs_data_t *settings, const PoseKeys &keys)
 	return config;
 }
 
-float read_percent(obs_data_t *settings, const char *key)
+struct ColorSetSpec {
+	const char *prefix;
+	const char *group_id;
+	const char *group_text;
+};
+
+constexpr std::array<ColorSetSpec, kLevelCount + 1> kColorSets = {{
+	{"color_default_", nullptr, nullptr},
+	{"color_idle_", "color_idle_group", "ColorStateIdle"},
+	{"color_normal_", "color_normal_group", "ColorStateNormal"},
+	{"color_loud_", "color_loud_group", "ColorStateLoud"},
+	{"color_yelling_", "color_yelling_group", "ColorStateYelling"},
+}};
+
+struct ColorKeys {
+	std::string tint_color;
+	std::string tint_strength;
+	std::string brightness;
+	std::string opacity;
+	std::string hue;
+	std::string saturation;
+	std::string pulse_amount;
+	std::string pulse_speed;
+
+	explicit ColorKeys(const std::string &prefix)
+		: tint_color(prefix + "tint_color"),
+		  tint_strength(prefix + "tint_strength"),
+		  brightness(prefix + "brightness"),
+		  opacity(prefix + "opacity"),
+		  hue(prefix + "hue"),
+		  saturation(prefix + "saturation"),
+		  pulse_amount(prefix + "pulse_amount"),
+		  pulse_speed(prefix + "pulse_speed")
+	{
+	}
+
+	std::vector<const char *> all() const
+	{
+		return {tint_color.c_str(),  tint_strength.c_str(), brightness.c_str(),   opacity.c_str(),
+			hue.c_str(),         saturation.c_str(),    pulse_amount.c_str(), pulse_speed.c_str()};
+	}
+};
+
+const ColorKeys &color_keys(size_t set)
 {
-	return static_cast<float>(std::clamp<long long>(obs_data_get_int(settings, key), 0, 100)) / 100.0f;
+	static const std::vector<ColorKeys> keys = [] {
+		std::vector<ColorKeys> result;
+		for (const ColorSetSpec &spec : kColorSets) {
+			result.emplace_back(spec.prefix);
+		}
+		return result;
+	}();
+	return keys[set];
+}
+
+struct ColorParams {
+	float tint_r = 1.0f;
+	float tint_g = 0.0f;
+	float tint_b = 0.0f;
+	float tint_strength = 0.0f;
+	float brightness = 1.0f;
+	float opacity = 1.0f;
+	float hue = 0.0f;
+	float saturation = 1.0f;
+	float pulse_amount = 0.0f;
+	float pulse_hz = 0.0f;
+
+	bool is_identity() const
+	{
+		return tint_strength < 0.001f && std::abs(brightness - 1.0f) < 0.001f && std::abs(opacity - 1.0f) < 0.001f &&
+		       std::abs(hue) < 0.001f && std::abs(saturation - 1.0f) < 0.001f;
+	}
+};
+
+ColorParams blend_color_params(const ColorParams &from, const ColorParams &to, float t)
+{
+	const auto mix = [t](float a, float b) { return a + (b - a) * t; };
+	ColorParams out;
+	out.tint_r = mix(from.tint_r, to.tint_r);
+	out.tint_g = mix(from.tint_g, to.tint_g);
+	out.tint_b = mix(from.tint_b, to.tint_b);
+	out.tint_strength = mix(from.tint_strength, to.tint_strength);
+	out.brightness = mix(from.brightness, to.brightness);
+	out.opacity = mix(from.opacity, to.opacity);
+	out.hue = mix(from.hue, to.hue);
+	out.saturation = mix(from.saturation, to.saturation);
+	out.pulse_amount = mix(from.pulse_amount, to.pulse_amount);
+	out.pulse_hz = mix(from.pulse_hz, to.pulse_hz);
+	return out;
+}
+
+ColorParams apply_color_pulse(const ColorParams &params, double phase)
+{
+	const float wave = 0.5f + 0.5f * static_cast<float>(std::sin(phase));
+	const float mix = 1.0f - params.pulse_amount * (1.0f - wave);
+	const auto toward = [mix](float identity, float value) { return identity + (value - identity) * mix; };
+	ColorParams out = params;
+	out.tint_strength = params.tint_strength * mix;
+	out.brightness = toward(1.0f, params.brightness);
+	out.opacity = toward(1.0f, params.opacity);
+	out.hue = params.hue * mix;
+	out.saturation = toward(1.0f, params.saturation);
+	return out;
+}
+
+float read_percent(obs_data_t *settings, const char *key, long long max = 100)
+{
+	return static_cast<float>(std::clamp<long long>(obs_data_get_int(settings, key), 0, max)) / 100.0f;
+}
+
+ColorParams read_color_params(obs_data_t *settings, const ColorKeys &keys)
+{
+	const long long color = obs_data_get_int(settings, keys.tint_color.c_str());
+	ColorParams params;
+	params.tint_r = gs_srgb_nonlinear_to_linear(static_cast<float>(color & 0xFF) / 255.0f);
+	params.tint_g = gs_srgb_nonlinear_to_linear(static_cast<float>((color >> 8) & 0xFF) / 255.0f);
+	params.tint_b = gs_srgb_nonlinear_to_linear(static_cast<float>((color >> 16) & 0xFF) / 255.0f);
+	params.tint_strength = read_percent(settings, keys.tint_strength.c_str());
+	params.brightness = read_percent(settings, keys.brightness.c_str(), 200);
+	params.opacity = read_percent(settings, keys.opacity.c_str());
+	params.hue = static_cast<float>(std::clamp<long long>(obs_data_get_int(settings, keys.hue.c_str()), -180, 180) * (kTwoPi / 360.0));
+	params.saturation = read_percent(settings, keys.saturation.c_str(), 200);
+	params.pulse_amount = read_percent(settings, keys.pulse_amount.c_str());
+	params.pulse_hz = static_cast<float>(
+		std::clamp<long long>(obs_data_get_int(settings, keys.pulse_speed.c_str()), kMinMotionSpeed, kMaxMotionSpeed) * kMotionHzPerSpeed);
+	return params;
 }
 
 MotionConfig read_motion_config(obs_data_t *settings, const MotionKeys &keys)
@@ -311,9 +464,9 @@ public:
 
 	~EasyPngTuber()
 	{
-		if (idle_effect_) {
+		if (avatar_effect_) {
 			obs_enter_graphics();
-			gs_effect_destroy(idle_effect_);
+			gs_effect_destroy(avatar_effect_);
 			obs_leave_graphics();
 		}
 	}
@@ -352,7 +505,7 @@ private:
 	size_t detect_level(float peak_db) const;
 	void update_held_level(float peak_db, double seconds);
 	Pose *select_pose();
-	gs_effect_t *idle_effect();
+	gs_effect_t *avatar_effect();
 
 	std::mutex update_mutex_;
 	mutable std::mutex mutex_;
@@ -372,8 +525,15 @@ private:
 	double idle_elapsed_s_ = 0.0;
 	double idle_transition_s_ = 0.0;
 	float idle_blend_ = 0.0f;
-	gs_effect_t *idle_effect_ = nullptr;
-	bool idle_effect_failed_ = false;
+	gs_effect_t *avatar_effect_ = nullptr;
+	bool avatar_effect_failed_ = false;
+	bool color_enabled_ = false;
+	bool color_per_state_ = false;
+	double color_transition_s_ = 0.0;
+	double color_phase_ = 0.0;
+	std::array<ColorParams, kLevelCount + 1> color_sets_{};
+	ColorParams color_current_;
+	ColorParams color_effective_;
 
 	std::string audio_source_name_;
 	double audio_refresh_s_ = 0.0;
@@ -475,6 +635,12 @@ void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 	idle_transition_s_ = obs_data_get_bool(settings, kIdleGreySmooth)
 				     ? std::clamp<long long>(obs_data_get_int(settings, kIdleGreyTransitionMs), 0, kMaxIdleGreyTransitionMs) / 1000.0
 				     : 0.0;
+	color_enabled_ = obs_data_get_bool(settings, kColorEnabled);
+	color_per_state_ = obs_data_get_bool(settings, kColorPerState);
+	color_transition_s_ = std::clamp<long long>(obs_data_get_int(settings, kColorTransitionMs), 0, kMaxColorTransitionMs) / 1000.0;
+	for (size_t set = 0; set < color_sets_.size(); ++set) {
+		color_sets_[set] = read_color_params(settings, color_keys(set));
+	}
 }
 
 void EasyPngTuber::sync_image_residency(bool showing)
@@ -615,6 +781,12 @@ void EasyPngTuber::tick(float seconds)
 		idle_blend_ = grey_target;
 	}
 
+	const ColorParams color_target = color_enabled_ ? color_sets_[color_per_state_ ? held_level_ + 1 : 0] : ColorParams{};
+	const float color_blend = color_transition_s_ > 0.0 ? 1.0f - std::exp(-5.0f * seconds / static_cast<float>(color_transition_s_)) : 1.0f;
+	color_current_ = blend_color_params(color_current_, color_target, color_blend);
+	color_phase_ += kTwoPi * color_current_.pulse_hz * seconds;
+	color_effective_ = apply_color_pulse(color_current_, color_phase_);
+
 	Pose *target = select_pose();
 	if (target != active_) {
 		active_ = target;
@@ -624,18 +796,18 @@ void EasyPngTuber::tick(float seconds)
 	motion_.tick(seconds, held_level_ != kIdle, held_level_ == kYelling);
 }
 
-gs_effect_t *EasyPngTuber::idle_effect()
+gs_effect_t *EasyPngTuber::avatar_effect()
 {
-	if (!idle_effect_ && !idle_effect_failed_) {
+	if (!avatar_effect_ && !avatar_effect_failed_) {
 		char *error = nullptr;
-		idle_effect_ = gs_effect_create(kIdleEffect, "easy-pngtuber-idle.effect", &error);
-		if (!idle_effect_) {
-			idle_effect_failed_ = true;
-			log_message(LOG_ERROR, std::string("idle effect failed: ") + (error ? error : "unknown error"));
+		avatar_effect_ = gs_effect_create(kAvatarEffect, "easy-pngtuber-avatar.effect", &error);
+		if (!avatar_effect_) {
+			avatar_effect_failed_ = true;
+			log_message(LOG_ERROR, std::string("avatar effect failed: ") + (error ? error : "unknown error"));
 		}
 		bfree(error);
 	}
-	return idle_effect_;
+	return avatar_effect_;
 }
 
 void EasyPngTuber::render()
@@ -647,16 +819,29 @@ void EasyPngTuber::render()
 	}
 
 	gs_texture_t *texture = active_->current_texture();
-	gs_effect_t *grey_effect = idle_blend_ > 0.0f ? idle_effect() : nullptr;
-	gs_effect_t *effect = grey_effect ? grey_effect : obs_get_base_effect(OBS_EFFECT_DEFAULT);
+	gs_effect_t *custom_effect = idle_blend_ > 0.0f || !color_effective_.is_identity() ? avatar_effect() : nullptr;
+	gs_effect_t *effect = custom_effect ? custom_effect : obs_get_base_effect(OBS_EFFECT_DEFAULT);
 	gs_eparam_t *image = effect ? gs_effect_get_param_by_name(effect, "image") : nullptr;
 	if (!texture || !image) {
 		return;
 	}
 
-	if (grey_effect) {
-		gs_effect_set_float(gs_effect_get_param_by_name(effect, "grey_amount"), idle_grey_strength_ * idle_blend_);
-		gs_effect_set_float(gs_effect_get_param_by_name(effect, "dim_amount"), idle_dimness_ * idle_blend_);
+	if (custom_effect) {
+		const auto set_float = [effect](const char *name, float value) {
+			gs_effect_set_float(gs_effect_get_param_by_name(effect, name), value);
+		};
+		const ColorParams &color = color_effective_;
+		vec3 tint;
+		vec3_set(&tint, color.tint_r, color.tint_g, color.tint_b);
+		gs_effect_set_vec3(gs_effect_get_param_by_name(effect, "tint_color"), &tint);
+		set_float("tint_amount", color.tint_strength);
+		set_float("brightness", color.brightness);
+		set_float("opacity", color.opacity);
+		set_float("hue_cos", std::cos(color.hue));
+		set_float("hue_sin", std::sin(color.hue));
+		set_float("saturation", color.saturation);
+		set_float("grey_amount", idle_grey_strength_ * idle_blend_);
+		set_float("dim_amount", idle_dimness_ * idle_blend_);
 	}
 
 	const uint32_t texture_width = gs_texture_get_width(texture);
@@ -832,7 +1017,7 @@ void add_motion_group(obs_properties_t *props)
 	obs_properties_add_group(props, kMotionGroup, obs_module_text("MotionGroup"), OBS_GROUP_NORMAL, group);
 }
 
-bool set_options_enabled(obs_properties_t *group, std::initializer_list<const char *> keys, bool enabled)
+bool set_options_enabled(obs_properties_t *group, const std::vector<const char *> &keys, bool enabled)
 {
 	bool changed = false;
 	for (const char *key : keys) {
@@ -892,7 +1077,15 @@ std::vector<SettingKey> backup_keys()
 		{kIdleGreyDelayMs, SettingType::Int},
 		{kIdleGreySmooth, SettingType::Bool},
 		{kIdleGreyTransitionMs, SettingType::Int},
+		{kColorEnabled, SettingType::Bool},
+		{kColorPerState, SettingType::Bool},
+		{kColorTransitionMs, SettingType::Int},
 	};
+	for (size_t set = 0; set < kColorSets.size(); ++set) {
+		for (const char *key : color_keys(set).all()) {
+			keys.push_back({key, SettingType::Int});
+		}
+	}
 	for (const MotionKeys *motion : {&kMotionKeys, &kYellingMotionKeys}) {
 		keys.push_back({motion->type, SettingType::String});
 		keys.push_back({motion->speed, SettingType::Int});
@@ -1020,6 +1213,74 @@ void add_idle_grey_group(obs_properties_t *props, obs_data_t *settings)
 	obs_properties_add_group(props, kIdleGreyGroup, obs_module_text("IdleGreyGroup"), OBS_GROUP_NORMAL, group);
 }
 
+void add_color_options(obs_properties_t *group, const ColorKeys &keys)
+{
+	obs_properties_add_color(group, keys.tint_color.c_str(), obs_module_text("ColorTint"));
+	obs_property_t *tint = obs_properties_add_int_slider(group, keys.tint_strength.c_str(), obs_module_text("ColorTintStrength"), 0, 100, 1);
+	obs_property_int_set_suffix(tint, "%");
+	obs_property_t *brightness = obs_properties_add_int_slider(group, keys.brightness.c_str(), obs_module_text("ColorBrightness"), 0, 200, 1);
+	obs_property_int_set_suffix(brightness, "%");
+	obs_property_t *opacity = obs_properties_add_int_slider(group, keys.opacity.c_str(), obs_module_text("ColorOpacity"), 0, 100, 1);
+	obs_property_int_set_suffix(opacity, "%");
+	obs_property_t *hue = obs_properties_add_int_slider(group, keys.hue.c_str(), obs_module_text("ColorHue"), -180, 180, 1);
+	obs_property_int_set_suffix(hue, "\xC2\xB0");
+	obs_property_t *saturation = obs_properties_add_int_slider(group, keys.saturation.c_str(), obs_module_text("ColorSaturation"), 0, 200, 1);
+	obs_property_int_set_suffix(saturation, "%");
+	obs_property_t *pulse_amount = obs_properties_add_int_slider(group, keys.pulse_amount.c_str(), obs_module_text("ColorPulseAmount"), 0, 100, 1);
+	obs_property_int_set_suffix(pulse_amount, "%");
+	obs_property_set_long_description(pulse_amount, obs_module_text("ColorPulseTooltip"));
+	obs_properties_add_int_slider(group, keys.pulse_speed.c_str(), obs_module_text("ColorPulseSpeed"), kMinMotionSpeed, kMaxMotionSpeed, 1);
+}
+
+bool set_group_state(obs_properties_t *parent, const char *id, bool visible, bool enabled)
+{
+	obs_property_t *group = obs_properties_get(parent, id);
+	if (!group || (obs_property_visible(group) == visible && obs_property_enabled(group) == enabled)) {
+		return false;
+	}
+	obs_property_set_visible(group, visible);
+	obs_property_set_enabled(group, enabled);
+	return true;
+}
+
+bool update_color_options(obs_properties_t *group, obs_data_t *settings)
+{
+	const bool enabled = obs_data_get_bool(settings, kColorEnabled);
+	const bool per_state = obs_data_get_bool(settings, kColorPerState);
+	bool changed = set_options_enabled(group, color_keys(0).all(), enabled && !per_state);
+	changed = set_options_enabled(group, {kColorPerState, kColorTransitionMs}, enabled) || changed;
+	for (size_t level = 0; level < kLevelCount; ++level) {
+		changed = set_group_state(group, kColorSets[level + 1].group_id, per_state, enabled && per_state) || changed;
+	}
+	return changed;
+}
+
+bool on_color_modified(obs_properties_t *group, obs_property_t *, obs_data_t *settings)
+{
+	return update_color_options(group, settings);
+}
+
+void add_color_group(obs_properties_t *props, obs_data_t *settings)
+{
+	obs_properties_t *group = obs_properties_create();
+	obs_property_t *enabled = obs_properties_add_bool(group, kColorEnabled, obs_module_text("ColorEnabled"));
+	obs_property_set_modified_callback(enabled, on_color_modified);
+	add_color_options(group, color_keys(0));
+	obs_properties_add_int_slider(group, kColorTransitionMs, obs_module_text("ColorTransition"), 0, kMaxColorTransitionMs, 1);
+	obs_property_t *per_state = obs_properties_add_bool(group, kColorPerState, obs_module_text("ColorPerState"));
+	obs_property_set_modified_callback(per_state, on_color_modified);
+
+	for (size_t level = 0; level < kLevelCount; ++level) {
+		const ColorSetSpec &spec = kColorSets[level + 1];
+		obs_properties_t *state_group = obs_properties_create();
+		add_color_options(state_group, color_keys(level + 1));
+		obs_properties_add_group(group, spec.group_id, obs_module_text(spec.group_text), OBS_GROUP_NORMAL, state_group);
+	}
+
+	update_color_options(group, settings);
+	obs_properties_add_group(props, kColorGroup, obs_module_text("ColorGroup"), OBS_GROUP_NORMAL, group);
+}
+
 void add_settings_backup(obs_properties_t *props)
 {
 	obs_property_t *export_path = obs_properties_add_path(props, kExportSettingsPath, obs_module_text("ExportSettings"), OBS_PATH_FILE_SAVE, "JSON (*.json)", nullptr);
@@ -1072,6 +1333,20 @@ void set_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, kIdleGreyDimness, kDefaultIdleGreyDimness);
 	obs_data_set_default_int(settings, kIdleGreyDelayMs, kDefaultIdleGreyDelayMs);
 	obs_data_set_default_bool(settings, kIdleGreySmooth, true);
+	obs_data_set_default_bool(settings, kColorEnabled, false);
+	obs_data_set_default_bool(settings, kColorPerState, false);
+	obs_data_set_default_int(settings, kColorTransitionMs, kDefaultColorTransitionMs);
+	for (size_t set = 0; set < kColorSets.size(); ++set) {
+		const ColorKeys &keys = color_keys(set);
+		obs_data_set_default_int(settings, keys.tint_color.c_str(), kDefaultTintColor);
+		obs_data_set_default_int(settings, keys.tint_strength.c_str(), 0);
+		obs_data_set_default_int(settings, keys.brightness.c_str(), 100);
+		obs_data_set_default_int(settings, keys.opacity.c_str(), 100);
+		obs_data_set_default_int(settings, keys.hue.c_str(), 0);
+		obs_data_set_default_int(settings, keys.saturation.c_str(), 100);
+		obs_data_set_default_int(settings, keys.pulse_amount.c_str(), 0);
+		obs_data_set_default_int(settings, keys.pulse_speed.c_str(), kDefaultColorPulseSpeed);
+	}
 	obs_data_set_default_int(settings, kIdleGreyTransitionMs, kDefaultIdleGreyTransitionMs);
 	set_motion_defaults(settings, kMotionKeys);
 	set_motion_defaults(settings, kYellingMotionKeys);
@@ -1102,6 +1377,7 @@ obs_properties_t *build_properties(void *data)
 	obs_property_set_long_description(reload, obs_module_text("ReloadImagesTooltip"));
 	obs_properties_add_group(props, kGeneralGroup, obs_module_text("GeneralGroup"), OBS_GROUP_NORMAL, general);
 	add_idle_grey_group(props, settings);
+	add_color_group(props, settings);
 
 	for (size_t level = kNormal; level < kLevelCount; ++level) {
 		const LevelSpec &spec = kLevels[level];
