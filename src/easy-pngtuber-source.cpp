@@ -672,7 +672,7 @@ void EasyPngTuber::render()
 	const MotionPadding padding = motion_.padding();
 	const MotionTransform &motion = motion_.transform();
 	const float pivot_x = padding.x + width_ / 2.0f;
-	const float pivot_y = padding.y + (motion.pivot_top ? 0.0f : static_cast<float>(height_));
+	const float pivot_y = padding.y + motion.pivot * static_cast<float>(height_);
 	gs_matrix_push();
 	const float center_y = padding.y + height_ / 2.0f;
 	gs_matrix_translate3f(pivot_x, center_y, 0.0f);
@@ -810,6 +810,13 @@ void add_motion_options(obs_properties_t *group, const MotionKeys &keys)
 	obs_property_list_add_string(type, obs_module_text("MotionSwayTop"), "sway_top");
 	obs_property_list_add_string(type, obs_module_text("MotionPulse"), "pulse");
 	obs_property_list_add_string(type, obs_module_text("MotionSquashStretch"), "squash_stretch");
+	obs_property_list_add_string(type, obs_module_text("MotionShake"), "shake");
+	obs_property_list_add_string(type, obs_module_text("MotionBounce"), "bounce");
+	obs_property_list_add_string(type, obs_module_text("MotionWobble"), "wobble");
+	obs_property_list_add_string(type, obs_module_text("MotionHeartbeat"), "heartbeat");
+	obs_property_list_add_string(type, obs_module_text("MotionRock"), "rock");
+	obs_property_list_add_string(type, obs_module_text("MotionSpin"), "spin");
+	obs_property_list_add_string(type, obs_module_text("MotionFloat"), "float");
 
 	obs_property_t *speed = obs_properties_add_int_slider(group, keys.speed, obs_module_text("MotionSpeed"), kMinMotionSpeed, kMaxMotionSpeed, 1);
 	obs_property_set_long_description(speed, obs_module_text("MotionSpeedTooltip"));
