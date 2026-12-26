@@ -28,6 +28,8 @@ namespace {
 
 constexpr double kTwoPi = 6.283185307179586;
 constexpr double kEaseRate = 10.0;
+constexpr double kSpinFinishSpeed = 0.5;
+constexpr double kRestIntensity = 0.02;
 
 constexpr double kDegreesPerStrength = 0.15;
 constexpr double kPulsePerStrength = 0.001;
@@ -38,7 +40,6 @@ constexpr double kShakeDegreesPerStrength = 0.03;
 constexpr double kShakeVertical = 0.5;
 constexpr double kFloatDegreesPerStrength = 0.04;
 constexpr double kFloatDrift = 0.3;
-constexpr double kSpinFullStrength = 100.0;
 
 constexpr std::array<std::pair<std::string_view, MotionType>, 16> kMotionIds = {{
 	{"up_down", MotionType::UpDown},
@@ -140,8 +141,14 @@ void Motion::tick(double seconds, bool active, bool yelling)
 {
 	const MotionConfig &config = yelling && yelling_override_ ? *yelling_override_ : config_;
 	const double target = active && config.type != MotionType::None ? 1.0 : 0.0;
+	if (target > 0.0 && intensity_ < kRestIntensity && (config.type == MotionType::Hop || config.type == MotionType::Heartbeat)) {
+		phase_ = 0.0;
+	}
 	intensity_ += (target - intensity_) * (1.0 - std::exp(-kEaseRate * seconds));
 	phase_ += kTwoPi * config.speed_hz * seconds;
+	if (config.type != MotionType::Spin) {
+		spin_angle_ = 0.0;
+	}
 
 	const double amount = intensity_ * config.strength;
 	const double wave = std::sin(phase_);
@@ -202,9 +209,19 @@ void Motion::tick(double seconds, bool active, bool yelling)
 		next.pivot = 0.5f;
 		next.rotation_rad = static_cast<float>(wave * radians(amount * kDegreesPerStrength));
 		break;
-	case MotionType::Spin:
-		next.scale_x = static_cast<float>(1.0 - std::min(1.0, amount / kSpinFullStrength) * (1.0 - std::cos(phase_)));
+	case MotionType::Spin: {
+		const double rate = kTwoPi * config.speed_hz;
+		if (target > 0.0) {
+			spin_angle_ = std::fmod(spin_angle_ + rate * intensity_ * seconds, kTwoPi);
+		} else if (spin_angle_ > 0.0) {
+			spin_angle_ += rate * std::max(intensity_, kSpinFinishSpeed) * seconds;
+			if (spin_angle_ >= kTwoPi) {
+				spin_angle_ = 0.0;
+			}
+		}
+		next.scale_x = static_cast<float>(std::cos(spin_angle_));
 		break;
+	}
 	case MotionType::Float:
 		next.pivot = 0.5f;
 		next.x = static_cast<float>(std::sin(phase_ * 0.7 + 2.0) * amount * kFloatDrift);

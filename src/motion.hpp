@@ -81,6 +81,7 @@ private:
 	std::optional<MotionConfig> yelling_override_;
 	MotionTransform transform_;
 	double phase_ = 0.0;
+	double spin_angle_ = 0.0;
 	double intensity_ = 0.0;
 	uint32_t canvas_width_ = 0;
 	uint32_t canvas_height_ = 0;
