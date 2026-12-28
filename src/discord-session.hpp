@@ -47,11 +47,9 @@ enum class DiscordStatus {
 struct DiscordSnapshot {
 	DiscordStatus status = DiscordStatus::Connecting;
 	std::string error;
-	// User id to display name, for everyone in the current voice channel.
 	std::map<std::string, std::string> members;
 };
 
-// One connection to the local Discord client, shared by every source in Discord mode.
 class DiscordSession {
 public:
 	static std::shared_ptr<DiscordSession> acquire();
@@ -61,13 +59,13 @@ public:
 	DiscordSession(const DiscordSession &) = delete;
 	DiscordSession &operator=(const DiscordSession &) = delete;
 
-	// Empty values keep the saved ones.
 	void authorize(std::string client_id, std::string client_secret);
 	void forget_login();
 
 	uint64_t revision() const { return revision_; }
 	DiscordSnapshot snapshot() const;
 	bool is_speaking(const std::string &user_id) const;
+	bool is_present(const std::string &user_id) const;
 	std::string name_of(const std::string &user_id) const;
 
 private:
@@ -109,7 +107,6 @@ private:
 	std::atomic<uint64_t> revision_{1};
 	std::atomic<bool> stop_{false};
 
-	// Worker thread only.
 	platform::IpcPipe pipe_;
 	DiscordLogin login_;
 	std::string channel_id_;

@@ -136,6 +136,12 @@ bool DiscordSession::is_speaking(const std::string &user_id) const
 	return speaking_.count(user_id) > 0;
 }
 
+bool DiscordSession::is_present(const std::string &user_id) const
+{
+	std::lock_guard lock(mutex_);
+	return state_.members.count(user_id) > 0;
+}
+
 std::string DiscordSession::name_of(const std::string &user_id) const
 {
 	std::lock_guard lock(mutex_);
@@ -157,7 +163,6 @@ void DiscordSession::set_status(DiscordStatus status, const std::string &error)
 	++revision_;
 }
 
-// False when interrupted by a command or shutdown.
 bool DiscordSession::wait(int milliseconds)
 {
 	std::unique_lock lock(mutex_);
@@ -368,8 +373,6 @@ bool DiscordSession::on_ready()
 			return true;
 		}
 		set_status(DiscordStatus::Authorizing);
-		// Built by hand because obs_data cannot hold an array of strings.
-		// A redirect_uri here is refused over IPC; Discord uses the first one registered on the app.
 		return send(kOpFrame, "{\"cmd\":\"AUTHORIZE\",\"nonce\":\"" + std::to_string(++nonce_) +
 					      "\",\"args\":{\"client_id\":\"" + login_.client_id +
 					      "\",\"response_type\":\"code\",\"scopes\":[\"rpc\",\"rpc.voice.read\",\"identify\"]}}");
@@ -473,7 +476,6 @@ bool DiscordSession::set_channel(obs_data_t *channel)
 			set_member(state);
 		}
 	}
-	// A null channel also means the connection is gone, so there is nothing to tell Discord.
 	if (!channel && previous.empty()) {
 		return true;
 	}

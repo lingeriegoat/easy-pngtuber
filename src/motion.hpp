@@ -70,6 +70,11 @@ public:
 	void tick(double seconds, bool active, bool yelling);
 
 	const MotionTransform &transform() const { return transform_; }
+	void reset()
+	{
+		transform_ = {};
+		phase_ = spin_angle_ = intensity_ = 0.0;
+	}
 	void set_canvas(uint32_t width, uint32_t height);
 	const MotionPadding &padding() const { return padding_; }
 

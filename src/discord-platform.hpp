@@ -35,7 +35,6 @@ public:
 	bool open();
 	void close();
 	bool write(const std::string &data);
-	// Appends whatever is pending without blocking; false once the connection is lost.
 	bool read_available(std::string &buffer);
 
 private:
@@ -50,7 +49,6 @@ struct HttpResponse {
 
 HttpResponse https_post_form(const std::string &host, const std::string &path, const std::string &body);
 
-// Both return an empty string on failure.
 std::string protect_secret(const std::string &plain);
 std::string unprotect_secret(const std::string &cipher);
 

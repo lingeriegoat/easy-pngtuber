@@ -134,6 +134,7 @@ constexpr const char *kDiscordForget = "discord_forget";
 constexpr const char *kDiscordUserPick = "discord_user_pick";
 constexpr const char *kDiscordUserId = "discord_user_id";
 constexpr const char *kDiscordUserName = "discord_user_name";
+constexpr const char *kDiscordHideAbsent = "discord_hide_absent";
 constexpr const char *kIdleFolder = "base_idle_folder";
 constexpr const char *kIdleFps = "base_idle_fps";
 constexpr const char *kIdleMinIntervalMs = "base_idle_min_interval_ms";
@@ -574,6 +575,9 @@ private:
 
 	std::shared_ptr<DiscordSession> discord_;
 	std::string discord_user_id_;
+	bool discord_hide_absent_ = false;
+	bool hidden_ = false;
+	bool absent_ = false;
 	std::string pending_client_id_;
 	std::string pending_client_secret_;
 	uint64_t discord_revision_ = 0;
@@ -672,9 +676,9 @@ void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 	if (discord_ != discord) {
 		discord_revision_ = 0;
 	}
-	// Swapped so a released session is destroyed after the lock.
 	discord_.swap(discord);
 	discord_user_id_ = obs_data_get_string(settings, kDiscordUserId);
+	discord_hide_absent_ = obs_data_get_bool(settings, kDiscordHideAbsent);
 	audio_source_name_ = obs_data_get_string(settings, kAudioSource);
 	audio_refresh_s_ = 0.0;
 	release_delay_s_ =
@@ -741,7 +745,6 @@ void EasyPngTuber::detach_audio()
 
 void EasyPngTuber::save(obs_data_t *settings)
 {
-	// Credentials belong in the encrypted shared login, never in the scene collection.
 	obs_data_erase(settings, kDiscordClientId);
 	obs_data_erase(settings, kDiscordClientSecret);
 
@@ -867,10 +870,12 @@ void EasyPngTuber::tick(float seconds)
 	std::shared_ptr<DiscordSession> discord;
 	std::string user_id;
 	bool discord_changed = false;
+	bool hide_absent = false;
 	{
 		std::lock_guard lock(mutex_);
 		discord = discord_;
 		user_id = discord_user_id_;
+		hide_absent = discord_hide_absent_;
 		if (discord && discord_revision_ != discord->revision()) {
 			discord_revision_ = discord->revision();
 			discord_changed = true;
@@ -878,6 +883,18 @@ void EasyPngTuber::tick(float seconds)
 	}
 	if (discord_changed) {
 		obs_source_update_properties(source_);
+	}
+
+	const bool absent = discord && !discord->is_present(user_id);
+	const bool hidden = absent && hide_absent;
+	if (hidden) {
+		suspend();
+		std::lock_guard lock(mutex_);
+		hidden_ = true;
+		absent_ = true;
+		idle_elapsed_s_ = 0.0;
+		idle_blend_ = 0.0f;
+		return;
 	}
 
 	size_t detected = kIdle;
@@ -889,6 +906,10 @@ void EasyPngTuber::tick(float seconds)
 	}
 
 	std::lock_guard lock(mutex_);
+
+	const bool became_absent = absent && (!absent_ || hidden_);
+	absent_ = absent;
+	hidden_ = false;
 
 	update_held_level(detected, seconds);
 	idle_elapsed_s_ = held_level_ == kIdle ? idle_elapsed_s_ + seconds : 0.0;
@@ -903,13 +924,17 @@ void EasyPngTuber::tick(float seconds)
 	const ColorParams color_target = color_enabled_ ? color_sets_[color_per_state_ ? held_level_ + 1 : 0] : ColorParams{};
 	const float color_blend = color_transition_s_ > 0.0 ? 1.0f - std::exp(-5.0f * seconds / static_cast<float>(color_transition_s_)) : 1.0f;
 	color_current_ = blend_color_params(color_current_, color_target, color_blend);
-	color_phase_ += kTwoPi * color_current_.pulse_hz * seconds;
+	color_phase_ = absent ? 0.0 : color_phase_ + kTwoPi * color_current_.pulse_hz * seconds;
 	color_effective_ = apply_color_pulse(color_current_, color_phase_);
 
 	Pose *target = select_pose();
-	if (target != active_) {
+	if (target != active_ || became_absent) {
 		active_ = target;
 		active_->restart(rng_);
+	}
+	if (absent) {
+		motion_.reset();
+		return;
 	}
 	active_->tick(seconds, rng_);
 	motion_.tick(seconds, held_level_ != kIdle, held_level_ == kYelling);
@@ -933,7 +958,7 @@ void EasyPngTuber::render()
 {
 	std::lock_guard lock(mutex_);
 
-	if (!active_ || !active_->has_frames()) {
+	if (hidden_ || !active_ || !active_->has_frames()) {
 		return;
 	}
 
@@ -1215,6 +1240,7 @@ std::vector<SettingKey> backup_keys()
 		{kDiscordMode, SettingType::Bool},
 		{kDiscordUserId, SettingType::String},
 		{kDiscordUserName, SettingType::String},
+		{kDiscordHideAbsent, SettingType::Bool},
 		{kReleaseDelayMs, SettingType::Int},
 		{kUnloadWhenHidden, SettingType::Bool},
 		{kFlipHorizontal, SettingType::Bool},
@@ -1437,6 +1463,23 @@ void add_color_group(obs_properties_t *props, obs_data_t *settings)
 	obs_properties_add_group(props, kColorGroup, obs_module_text("ColorGroup"), OBS_GROUP_NORMAL, group);
 }
 
+std::string escape_html(const std::string &text)
+{
+	std::string escaped;
+	for (const char c : text) {
+		if (c == '<') {
+			escaped += "&lt;";
+		} else if (c == '>') {
+			escaped += "&gt;";
+		} else if (c == '&') {
+			escaped += "&amp;";
+		} else {
+			escaped += c;
+		}
+	}
+	return escaped;
+}
+
 std::string discord_status_text(const DiscordSnapshot &snapshot)
 {
 	const char *key = "DiscordConnecting";
@@ -1462,11 +1505,15 @@ std::string discord_status_text(const DiscordSnapshot &snapshot)
 		key = "DiscordInChannel";
 		break;
 	}
+	const bool failed = snapshot.status == DiscordStatus::NotRunning || !snapshot.error.empty();
+	const char *color = failed                                        ? "#f85149"
+			    : snapshot.status == DiscordStatus::InChannel ? "#3fb950"
+									  : "#d29922";
 	std::string text = obs_module_text(key);
 	if (!snapshot.error.empty()) {
-		text += " (" + snapshot.error + ")";
+		text += " (" + escape_html(snapshot.error) + ")";
 	}
-	return text;
+	return std::string("<span style=\"color:") + color + "\">" + text + "</span>";
 }
 
 bool update_discord_visibility(obs_properties_t *props, obs_data_t *settings)
@@ -1474,7 +1521,7 @@ bool update_discord_visibility(obs_properties_t *props, obs_data_t *settings)
 	const bool discord = is_discord_mode(settings);
 	set_options_visible(props,
 			    {kDiscordStatus, kDiscordClientId, kDiscordClientSecret, kDiscordAuthorize,
-			     kDiscordForget, kDiscordUserPick, kDiscordUserId},
+			     kDiscordForget, kDiscordUserPick, kDiscordUserId, kDiscordHideAbsent},
 			    discord);
 	set_options_visible(props, {kAudioSource, kLevels[kNormal].threshold_key, kYellingMotionGroup}, !discord);
 	for (size_t level = kLoud; level < kLevelCount; ++level) {
@@ -1528,7 +1575,6 @@ bool on_discord_user_picked(void *data, obs_properties_t *, obs_property_t *, ob
 	obs_data_set_string(settings, kDiscordUserId, id.c_str());
 	obs_data_set_string(settings, kDiscordUserName, session ? session->name_of(id).c_str() : "");
 	if (data) {
-		// OBS queued the update before this callback changed the ID, so queue another.
 		obs_source_update(static_cast<EasyPngTuber *>(data)->source(), nullptr);
 	}
 	return true;
@@ -1551,7 +1597,9 @@ void add_discord_options(obs_properties_t *group, const PropertyContext &context
 	const auto session = context.tuber ? context.tuber->discord() : nullptr;
 	const DiscordSnapshot snapshot = session ? session->snapshot() : DiscordSnapshot{};
 
-	obs_properties_add_text(group, kDiscordStatus, discord_status_text(snapshot).c_str(), OBS_TEXT_INFO);
+	obs_property_t *status =
+		obs_properties_add_text(group, kDiscordStatus, discord_status_text(snapshot).c_str(), OBS_TEXT_INFO);
+	obs_property_text_set_info_word_wrap(status, true);
 
 	obs_property_t *client_id = obs_properties_add_text(group, kDiscordClientId, obs_module_text("DiscordClientId"), OBS_TEXT_DEFAULT);
 	obs_property_set_modified_callback2(client_id, on_discord_credential_modified, context.tuber);
@@ -1577,6 +1625,7 @@ void add_discord_options(obs_properties_t *group, const PropertyContext &context
 
 	obs_property_t *user_id = obs_properties_add_text(group, kDiscordUserId, obs_module_text("DiscordUserId"), OBS_TEXT_DEFAULT);
 	obs_property_set_modified_callback2(user_id, on_discord_user_id_modified, context.tuber);
+	obs_properties_add_bool(group, kDiscordHideAbsent, obs_module_text("DiscordHideAbsent"));
 }
 
 void add_settings_backup(obs_properties_t *props)
@@ -1622,6 +1671,7 @@ void source_save(void *data, obs_data_t *settings)
 void set_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_bool(settings, kDiscordMode, false);
+	obs_data_set_default_bool(settings, kDiscordHideAbsent, false);
 	obs_data_set_default_int(settings, kReleaseDelayMs, kDefaultReleaseDelayMs);
 	obs_data_set_default_bool(settings, kUnloadWhenHidden, false);
 	set_error_default(settings, kIdleFolder);
