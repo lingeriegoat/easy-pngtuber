@@ -37,7 +37,8 @@ constexpr uint32_t kOpPing = 3;
 constexpr uint32_t kOpPong = 4;
 constexpr size_t kHeaderSize = 8;
 constexpr size_t kMaxFrameSize = 4 * 1024 * 1024;
-constexpr int kPollMs = 10;
+constexpr int kChannelPollMs = 25;
+constexpr int kIdlePollMs = 100;
 constexpr int kRetryMs = 3000;
 constexpr int kMinBackoffMs = 5000;
 constexpr int kMaxBackoffMs = 5 * 60 * 1000;
@@ -97,6 +98,21 @@ DiscordSession::Retired take_retired()
 	std::lock_guard lock(retired_mutex());
 	taken.swap(retired_sessions());
 	return taken;
+}
+
+std::optional<std::pair<std::string, std::string>> read_member(obs_data_t *voice_state)
+{
+	OBSDataAutoRelease user = obs_data_get_obj(voice_state, "user");
+	if (!user) {
+		return std::nullopt;
+	}
+	std::string name = obs_data_get_string(voice_state, "nick");
+	for (const char *key : {"global_name", "username"}) {
+		if (name.empty()) {
+			name = obs_data_get_string(user, key);
+		}
+	}
+	return std::make_pair(std::string(obs_data_get_string(user, "id")), name);
 }
 
 } // namespace
@@ -253,10 +269,8 @@ void DiscordSession::apply_command()
 		delete_discord_login();
 		return;
 	}
-	if (!command->client_id.empty()) {
+	if (!command->client_id.empty() && !command->client_secret.empty()) {
 		login_.client_id = command->client_id;
-	}
-	if (!command->client_secret.empty()) {
 		login_.client_secret = command->client_secret;
 	}
 	login_.access_token.clear();
@@ -280,7 +294,7 @@ void DiscordSession::converse()
 	}
 
 	std::string buffer;
-	while (wait(kPollMs)) {
+	while (wait(poll_interval())) {
 		if (!pipe_.read_available(buffer)) {
 			set_status(DiscordStatus::NotRunning);
 			return;
@@ -512,20 +526,26 @@ bool DiscordSession::set_channel(obs_data_t *channel)
 {
 	const std::string id = channel ? obs_data_get_string(channel, "id") : "";
 	const std::string previous = std::exchange(channel_id_, id);
-	{
-		std::lock_guard lock(mutex_);
-		speaking_.clear();
-		state_.members.clear();
-	}
+	std::map<std::string, std::string> members;
 	if (channel) {
 		OBSDataArrayAutoRelease states = obs_data_get_array(channel, "voice_states");
 		for (size_t index = 0; index < obs_data_array_count(states); ++index) {
 			OBSDataAutoRelease state = obs_data_array_item(states, index);
-			set_member(state);
+			if (auto member = read_member(state)) {
+				members.insert(std::move(*member));
+			}
 		}
 	}
-	if (previous != id) {
-		++revision_;
+	{
+		std::lock_guard lock(mutex_);
+		for (const auto &[user_id, name] : members) {
+			names_[user_id] = name;
+		}
+		state_.members = std::move(members);
+		if (previous != id) {
+			speaking_.clear();
+			++revision_;
+		}
 	}
 	if (!channel && previous.empty()) {
 		return true;
@@ -542,19 +562,18 @@ bool DiscordSession::set_channel(obs_data_t *channel)
 
 void DiscordSession::set_member(obs_data_t *voice_state)
 {
-	OBSDataAutoRelease user = obs_data_get_obj(voice_state, "user");
-	if (!user) {
+	const auto member = read_member(voice_state);
+	if (!member) {
 		return;
 	}
-	const std::string id = obs_data_get_string(user, "id");
-	std::string name = obs_data_get_string(voice_state, "nick");
-	for (const char *key : {"global_name", "username"}) {
-		if (name.empty()) {
-			name = obs_data_get_string(user, key);
-		}
-	}
+	const auto &[id, name] = *member;
 
 	std::lock_guard lock(mutex_);
 	names_[id] = name;
 	state_.members[id] = name;
+}
+
+int DiscordSession::poll_interval() const
+{
+	return channel_id_.empty() ? kIdlePollMs : kChannelPollMs;
 }

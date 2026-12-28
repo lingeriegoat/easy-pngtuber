@@ -508,7 +508,19 @@ public:
 	void tick(float seconds);
 	void render();
 	void save(obs_data_t *settings);
-	void authorize_discord();
+	bool authorize_discord();
+
+	bool credential_error() const
+	{
+		std::lock_guard lock(mutex_);
+		return credential_error_;
+	}
+
+	void clear_credential_error()
+	{
+		std::lock_guard lock(mutex_);
+		credential_error_ = false;
+	}
 
 	std::shared_ptr<DiscordSession> discord() const
 	{
@@ -520,6 +532,7 @@ public:
 	{
 		std::lock_guard lock(mutex_);
 		(std::strcmp(key, kDiscordClientSecret) == 0 ? pending_client_secret_ : pending_client_id_) = value;
+		credential_error_ = false;
 	}
 
 	bool is_over_limit(const std::string &folder) const
@@ -589,6 +602,7 @@ private:
 	bool absent_ = false;
 	std::string pending_client_id_;
 	std::string pending_client_secret_;
+	bool credential_error_ = false;
 	uint64_t discord_revision_ = 0;
 
 	std::string audio_source_name_;
@@ -767,20 +781,38 @@ void EasyPngTuber::save(obs_data_t *settings)
 	}
 }
 
-void EasyPngTuber::authorize_discord()
+bool EasyPngTuber::authorize_discord()
 {
-	std::shared_ptr<DiscordSession> session;
+	const auto session = discord();
+	if (!session) {
+		return false;
+	}
+	const bool has_login = session->snapshot().status != DiscordStatus::NeedsSetup;
+
 	std::string client_id;
 	std::string client_secret;
+	bool valid = false;
 	{
 		std::lock_guard lock(mutex_);
-		session = discord_;
-		client_id.swap(pending_client_id_);
-		client_secret.swap(pending_client_secret_);
+		valid = pending_client_id_.empty() == pending_client_secret_.empty() &&
+			(has_login || !pending_client_id_.empty());
+		credential_error_ = !valid;
+		if (valid) {
+			client_id.swap(pending_client_id_);
+			client_secret.swap(pending_client_secret_);
+		} else {
+			client_id = pending_client_id_;
+			client_secret = pending_client_secret_;
+		}
 	}
-	if (session) {
+	if (valid) {
 		session->authorize(std::move(client_id), std::move(client_secret));
+		return false;
 	}
+	OBSDataAutoRelease settings = obs_source_get_settings(source_);
+	obs_data_set_string(settings, kDiscordClientId, client_id.c_str());
+	obs_data_set_string(settings, kDiscordClientSecret, client_secret.c_str());
+	return true;
 }
 
 void EasyPngTuber::reload()
@@ -876,7 +908,6 @@ void EasyPngTuber::tick(float seconds)
 		suspend();
 		return;
 	}
-	suspended_ = false;
 
 	std::shared_ptr<DiscordSession> discord;
 	std::string user_id;
@@ -908,9 +939,13 @@ void EasyPngTuber::tick(float seconds)
 		return;
 	}
 
+	suspended_ = false;
+
 	size_t detected = kIdle;
 	if (discord) {
-		detach_audio();
+		if (attached_source_) {
+			detach_audio();
+		}
 		detected = discord->is_speaking(user_id) ? kNormal : kIdle;
 	} else {
 		detected = detect_mic_level(seconds);
@@ -1500,6 +1535,11 @@ std::string escape_html(const std::string &text)
 	return escaped;
 }
 
+std::string colored_text(const char *color, const std::string &text)
+{
+	return std::string("<span style=\"color:") + color + "\">" + text + "</span>";
+}
+
 std::string discord_status_text(const DiscordSnapshot &snapshot)
 {
 	const char *key = "DiscordConnecting";
@@ -1533,7 +1573,7 @@ std::string discord_status_text(const DiscordSnapshot &snapshot)
 	if (!snapshot.error.empty()) {
 		text += " (" + escape_html(snapshot.error) + ")";
 	}
-	return std::string("<span style=\"color:") + color + "\">" + text + "</span>";
+	return colored_text(color, text);
 }
 
 bool update_discord_visibility(obs_properties_t *props, obs_data_t *settings)
@@ -1573,16 +1613,26 @@ bool on_discord_credential_modified(void *data, obs_properties_t *, obs_property
 	});
 }
 
-bool on_discord_authorize_clicked(obs_properties_t *, obs_property_t *, void *data)
+bool on_discord_authorize_clicked(obs_properties_t *props, obs_property_t *, void *data)
 {
-	with_tuber(data, "discord authorize", [](EasyPngTuber &tuber) { tuber.authorize_discord(); });
-	return false;
+	return guarded<bool>("discord authorize", false, [&] {
+		auto *tuber = static_cast<EasyPngTuber *>(data);
+		if (!tuber || !tuber->authorize_discord()) {
+			return false;
+		}
+		if (obs_property_t *status = obs_properties_get(props, kDiscordStatus)) {
+			obs_property_set_description(
+				status, colored_text("#f85149", obs_module_text("DiscordBothRequired")).c_str());
+		}
+		return true;
+	});
 }
 
 bool on_discord_forget_clicked(obs_properties_t *, obs_property_t *, void *data)
 {
 	with_tuber(data, "discord forget", [](EasyPngTuber &tuber) {
 		if (const auto session = tuber.discord()) {
+			tuber.clear_credential_error();
 			session->forget_login();
 		}
 	});
@@ -1657,8 +1707,11 @@ void add_discord_options(obs_properties_t *group, const PropertyContext &context
 	const auto session = context.tuber ? context.tuber->discord() : nullptr;
 	const DiscordSnapshot snapshot = session ? session->snapshot() : DiscordSnapshot{};
 
+	const std::string status_text = context.tuber && context.tuber->credential_error()
+						? colored_text("#f85149", obs_module_text("DiscordBothRequired"))
+						: discord_status_text(snapshot);
 	obs_property_t *status =
-		obs_properties_add_text(group, kDiscordStatus, discord_status_text(snapshot).c_str(), OBS_TEXT_INFO);
+		obs_properties_add_text(group, kDiscordStatus, status_text.c_str(), OBS_TEXT_INFO);
 	obs_property_text_set_info_word_wrap(status, true);
 
 	obs_property_t *client_id = obs_properties_add_text(group, kDiscordClientId, obs_module_text("DiscordClientId"), OBS_TEXT_DEFAULT);

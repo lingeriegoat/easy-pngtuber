@@ -99,6 +99,7 @@ private:
 	bool on_authenticated(obs_data_t *data, bool failed);
 	bool set_channel(obs_data_t *channel);
 	void set_member(obs_data_t *voice_state);
+	int poll_interval() const;
 	Exchange request_tokens(const std::string &grant);
 	bool authenticate();
 
