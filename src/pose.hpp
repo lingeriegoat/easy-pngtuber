@@ -31,12 +31,15 @@ constexpr uint32_t kDefaultFps = 4;
 struct PoseConfig {
 	std::string loop_folder;
 	uint32_t loop_fps = kDefaultFps;
+	bool loop_finish = false;
 	std::string blink_folder;
 	uint32_t blink_fps = kDefaultFps;
+	bool blink_finish = false;
 	int blink_min_interval_ms = 0;
 	int blink_max_interval_ms = 0;
 	std::string idle_folder;
 	uint32_t idle_fps = kDefaultFps;
+	bool idle_finish = false;
 	int idle_min_interval_ms = 0;
 	int idle_max_interval_ms = 0;
 };
@@ -59,7 +62,8 @@ public:
 	void append_over_limit_folders(std::vector<std::string> &folders) const;
 
 	void restart(std::mt19937 &rng);
-	void tick(double seconds, std::mt19937 &rng);
+	void tick(double seconds, std::mt19937 &rng, bool leaving);
+	bool must_finish(double seconds) const;
 
 	bool has_frames() const { return assets_.loop != nullptr; }
 	uint32_t width() const;

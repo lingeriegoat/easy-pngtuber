@@ -49,8 +49,10 @@ namespace {
 struct PoseKeys {
 	const char *loop_folder;
 	const char *loop_fps;
+	const char *loop_finish;
 	const char *blink_folder;
 	const char *blink_fps;
+	const char *blink_finish;
 	const char *blink_min_interval_ms;
 	const char *blink_max_interval_ms;
 };
@@ -82,7 +84,7 @@ struct LevelSpec {
 };
 
 constexpr std::array<LevelSpec, kLevelCount> kLevels = {{
-	{{"base_folder", "base_fps", "blink_folder", "blink_fps", "blink_min_interval_ms", "blink_max_interval_ms"},
+	{{"base_folder", "base_fps", "base_finish", "blink_folder", "blink_fps", "blink_finish", "blink_min_interval_ms", "blink_max_interval_ms"},
 	 nullptr,
 	 0.0,
 	 nullptr,
@@ -91,7 +93,7 @@ constexpr std::array<LevelSpec, kLevelCount> kLevels = {{
 	 "BaseGroup",
 	 "blink_group",
 	 "BlinkGroup"},
-	{{"talking_folder", "talking_fps", "talking_blink_folder", "talking_blink_fps", "talking_blink_min_interval_ms",
+	{{"talking_folder", "talking_fps", "talking_finish", "talking_blink_folder", "talking_blink_fps", "talking_blink_finish", "talking_blink_min_interval_ms",
 	  "talking_blink_max_interval_ms"},
 	 "threshold_db",
 	 -30.0,
@@ -101,7 +103,7 @@ constexpr std::array<LevelSpec, kLevelCount> kLevels = {{
 	 "TalkingGroup",
 	 "talking_blink_group",
 	 "TalkingBlinkGroup"},
-	{{"loud_folder", "loud_fps", "loud_blink_folder", "loud_blink_fps", "loud_blink_min_interval_ms",
+	{{"loud_folder", "loud_fps", "loud_finish", "loud_blink_folder", "loud_blink_fps", "loud_blink_finish", "loud_blink_min_interval_ms",
 	  "loud_blink_max_interval_ms"},
 	 "loud_threshold_db",
 	 -20.0,
@@ -111,7 +113,7 @@ constexpr std::array<LevelSpec, kLevelCount> kLevels = {{
 	 "LoudGroup",
 	 "loud_blink_group",
 	 "LoudBlinkGroup"},
-	{{"yelling_folder", "yelling_fps", "yelling_blink_folder", "yelling_blink_fps", "yelling_blink_min_interval_ms",
+	{{"yelling_folder", "yelling_fps", "yelling_finish", "yelling_blink_folder", "yelling_blink_fps", "yelling_blink_finish", "yelling_blink_min_interval_ms",
 	  "yelling_blink_max_interval_ms"},
 	 "yelling_threshold_db",
 	 -9.0,
@@ -137,6 +139,7 @@ constexpr const char *kDiscordUserName = "discord_user_name";
 constexpr const char *kDiscordHideAbsent = "discord_hide_absent";
 constexpr const char *kIdleFolder = "base_idle_folder";
 constexpr const char *kIdleFps = "base_idle_fps";
+constexpr const char *kIdleFinish = "base_idle_finish";
 constexpr const char *kIdleMinIntervalMs = "base_idle_min_interval_ms";
 constexpr const char *kIdleMaxIntervalMs = "base_idle_max_interval_ms";
 constexpr const char *kIdleGroup = "base_idle_group";
@@ -278,6 +281,7 @@ void read_idle_config(obs_data_t *settings, PoseConfig &config)
 {
 	config.idle_folder = obs_data_get_string(settings, kIdleFolder);
 	config.idle_fps = get_fps(settings, kIdleFps);
+	config.idle_finish = obs_data_get_bool(settings, kIdleFinish);
 	config.idle_min_interval_ms =
 		get_interval_ms(settings, kIdleMinIntervalMs, kMinIdleIntervalMs, kMaxIdleIntervalMs);
 	config.idle_max_interval_ms =
@@ -289,8 +293,10 @@ PoseConfig read_pose_config(obs_data_t *settings, const PoseKeys &keys)
 	PoseConfig config;
 	config.loop_folder = obs_data_get_string(settings, keys.loop_folder);
 	config.loop_fps = get_fps(settings, keys.loop_fps);
+	config.loop_finish = obs_data_get_bool(settings, keys.loop_finish);
 	config.blink_folder = obs_data_get_string(settings, keys.blink_folder);
 	config.blink_fps = get_fps(settings, keys.blink_fps);
+	config.blink_finish = obs_data_get_bool(settings, keys.blink_finish);
 	config.blink_min_interval_ms = get_interval_ms(settings, keys.blink_min_interval_ms, 0, kMaxIntervalMs);
 	config.blink_max_interval_ms = get_interval_ms(settings, keys.blink_max_interval_ms, 0, kMaxIntervalMs);
 	return config;
@@ -461,7 +467,9 @@ void set_pose_defaults(obs_data_t *settings, const PoseKeys &keys)
 	set_error_default(settings, keys.loop_folder);
 	set_error_default(settings, keys.blink_folder);
 	obs_data_set_default_int(settings, keys.loop_fps, kDefaultFps);
+	obs_data_set_default_bool(settings, keys.loop_finish, false);
 	obs_data_set_default_int(settings, keys.blink_fps, kDefaultFps);
+	obs_data_set_default_bool(settings, keys.blink_finish, false);
 	obs_data_set_default_int(settings, keys.blink_min_interval_ms, kDefaultBlinkMinIntervalMs);
 	obs_data_set_default_int(settings, keys.blink_max_interval_ms, kDefaultBlinkMaxIntervalMs);
 }
@@ -587,6 +595,7 @@ private:
 	double release_delay_s_ = kDefaultReleaseDelayMs / 1000.0;
 	double hold_s_ = 0.0;
 	size_t held_level_ = kIdle;
+	size_t shown_level_ = kIdle;
 
 	std::vector<std::string> over_limit_folders_;
 	bool unload_when_hidden_ = false;
@@ -733,6 +742,7 @@ void EasyPngTuber::suspend()
 	std::lock_guard lock(mutex_);
 	audio_refresh_s_ = 0.0;
 	held_level_ = kIdle;
+	shown_level_ = kIdle;
 	hold_s_ = 0.0;
 }
 
@@ -834,7 +844,7 @@ void EasyPngTuber::update_held_level(size_t detected, double seconds)
 
 Pose *EasyPngTuber::select_pose()
 {
-	for (size_t level = held_level_; level > kIdle; --level) {
+	for (size_t level = shown_level_; level > kIdle; --level) {
 		if (poses_[level].has_frames()) {
 			return &poses_[level];
 		}
@@ -912,8 +922,11 @@ void EasyPngTuber::tick(float seconds)
 	hidden_ = false;
 
 	update_held_level(detected, seconds);
-	idle_elapsed_s_ = held_level_ == kIdle ? idle_elapsed_s_ + seconds : 0.0;
-	const float grey_target = idle_grey_enabled_ && held_level_ == kIdle && idle_elapsed_s_ >= idle_delay_s_ ? 1.0f : 0.0f;
+	if (absent || !active_ || !active_->must_finish(seconds)) {
+		shown_level_ = held_level_;
+	}
+	idle_elapsed_s_ = shown_level_ == kIdle ? idle_elapsed_s_ + seconds : 0.0;
+	const float grey_target = idle_grey_enabled_ && shown_level_ == kIdle && idle_elapsed_s_ >= idle_delay_s_ ? 1.0f : 0.0f;
 	if (idle_transition_s_ > 0.0) {
 		const float step = static_cast<float>(seconds / idle_transition_s_);
 		idle_blend_ += std::clamp(grey_target - idle_blend_, -step, step);
@@ -921,7 +934,7 @@ void EasyPngTuber::tick(float seconds)
 		idle_blend_ = grey_target;
 	}
 
-	const ColorParams color_target = color_enabled_ ? color_sets_[color_per_state_ ? held_level_ + 1 : 0] : ColorParams{};
+	const ColorParams color_target = color_enabled_ ? color_sets_[color_per_state_ ? shown_level_ + 1 : 0] : ColorParams{};
 	const float color_blend = color_transition_s_ > 0.0 ? 1.0f - std::exp(-5.0f * seconds / static_cast<float>(color_transition_s_)) : 1.0f;
 	color_current_ = blend_color_params(color_current_, color_target, color_blend);
 	color_phase_ = absent ? 0.0 : color_phase_ + kTwoPi * color_current_.pulse_hz * seconds;
@@ -936,8 +949,8 @@ void EasyPngTuber::tick(float seconds)
 		motion_.reset();
 		return;
 	}
-	active_->tick(seconds, rng_);
-	motion_.tick(seconds, held_level_ != kIdle, held_level_ == kYelling);
+	active_->tick(seconds, rng_, held_level_ != shown_level_);
+	motion_.tick(seconds, shown_level_ != kIdle, shown_level_ == kYelling);
 }
 
 gs_effect_t *EasyPngTuber::avatar_effect()
@@ -1035,7 +1048,8 @@ bool on_folder_modified(obs_properties_t *, obs_property_t *, obs_data_t *)
 }
 
 obs_properties_t *add_animation_group(obs_properties_t *parent, const PropertyContext &context, const char *group_id,
-				      const char *group_text, const char *folder_id, const char *fps_id)
+				      const char *group_text, const char *folder_id, const char *fps_id,
+				      const char *finish_id)
 {
 	obs_properties_t *group = obs_properties_create();
 	obs_property_t *folder = obs_properties_add_path(group, folder_id, obs_module_text("Folder"), OBS_PATH_DIRECTORY, nullptr, nullptr);
@@ -1048,6 +1062,7 @@ obs_properties_t *add_animation_group(obs_properties_t *parent, const PropertyCo
 	obs_property_text_set_info_word_wrap(error, true);
 	obs_property_set_visible(error, over_limit);
 
+	obs_properties_add_bool(group, finish_id, obs_module_text("FinishAnimation"));
 	obs_properties_add_int(group, fps_id, obs_module_text("Fps"), kMinFps, kMaxFps, 1);
 	obs_properties_add_group(parent, group_id, obs_module_text(group_text), OBS_GROUP_NORMAL, group);
 	return group;
@@ -1095,7 +1110,8 @@ void add_interval(obs_properties_t *props, obs_data_t *settings, const char *id,
 
 void add_idle_group(obs_properties_t *props, const PropertyContext &context)
 {
-	obs_properties_t *idle = add_animation_group(props, context, kIdleGroup, "IdleGroup", kIdleFolder, kIdleFps);
+	obs_properties_t *idle = add_animation_group(props, context, kIdleGroup, "IdleGroup", kIdleFolder, kIdleFps,
+						     kIdleFinish);
 	add_interval(idle, context.settings, kIdleMinIntervalMs, "MinInterval", kMinIdleIntervalMs, kMaxIdleIntervalMs);
 	add_interval(idle, context.settings, kIdleMaxIntervalMs, "MaxInterval", kMinIdleIntervalMs, kMaxIdleIntervalMs);
 }
@@ -1247,6 +1263,7 @@ std::vector<SettingKey> backup_keys()
 		{kFlipVertical, SettingType::Bool},
 		{kIdleFolder, SettingType::String},
 		{kIdleFps, SettingType::Int},
+		{kIdleFinish, SettingType::Bool},
 		{kIdleMinIntervalMs, SettingType::Int},
 		{kIdleMaxIntervalMs, SettingType::Int},
 		{kYellingMotionOverride, SettingType::Bool},
@@ -1273,8 +1290,10 @@ std::vector<SettingKey> backup_keys()
 	for (const LevelSpec &spec : kLevels) {
 		keys.push_back({spec.keys.loop_folder, SettingType::String});
 		keys.push_back({spec.keys.loop_fps, SettingType::Int});
+		keys.push_back({spec.keys.loop_finish, SettingType::Bool});
 		keys.push_back({spec.keys.blink_folder, SettingType::String});
 		keys.push_back({spec.keys.blink_fps, SettingType::Int});
+		keys.push_back({spec.keys.blink_finish, SettingType::Bool});
 		keys.push_back({spec.keys.blink_min_interval_ms, SettingType::Int});
 		keys.push_back({spec.keys.blink_max_interval_ms, SettingType::Int});
 		if (spec.threshold_key) {
@@ -1676,6 +1695,7 @@ void set_defaults(obs_data_t *settings)
 	obs_data_set_default_bool(settings, kUnloadWhenHidden, false);
 	set_error_default(settings, kIdleFolder);
 	obs_data_set_default_int(settings, kIdleFps, kDefaultFps);
+	obs_data_set_default_bool(settings, kIdleFinish, false);
 	obs_data_set_default_int(settings, kIdleMinIntervalMs, kDefaultIdleMinIntervalMs);
 	obs_data_set_default_int(settings, kIdleMaxIntervalMs, kDefaultIdleMaxIntervalMs);
 	obs_data_set_default_string(settings, kGithubInfo, kGithubInfoHtml);
@@ -1750,8 +1770,8 @@ obs_properties_t *build_properties(void *data)
 
 	for (size_t level = 0; level < kLevelCount; ++level) {
 		const LevelSpec &spec = kLevels[level];
-		add_animation_group(props, context, spec.pose_group_id, spec.pose_group_text, spec.keys.loop_folder, spec.keys.loop_fps);
-		obs_properties_t *blink = add_animation_group(props, context, spec.blink_group_id, spec.blink_group_text, spec.keys.blink_folder, spec.keys.blink_fps);
+		add_animation_group(props, context, spec.pose_group_id, spec.pose_group_text, spec.keys.loop_folder, spec.keys.loop_fps, spec.keys.loop_finish);
+		obs_properties_t *blink = add_animation_group(props, context, spec.blink_group_id, spec.blink_group_text, spec.keys.blink_folder, spec.keys.blink_fps, spec.keys.blink_finish);
 		add_interval(blink, settings, spec.keys.blink_min_interval_ms, "MinInterval", 0, kMaxIntervalMs);
 		add_interval(blink, settings, spec.keys.blink_max_interval_ms, "MaxInterval", 0, kMaxIntervalMs);
 

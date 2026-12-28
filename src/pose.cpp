@@ -129,7 +129,17 @@ void Pose::schedule_idle(std::mt19937 &rng)
 	idle_wait_s_ = random_wait_s(config_.idle_min_interval_ms, config_.idle_max_interval_ms, rng);
 }
 
-void Pose::tick(double seconds, std::mt19937 &rng)
+bool Pose::must_finish(double seconds) const
+{
+	const auto unfinished = [seconds](const std::shared_ptr<Animation> &animation, double elapsed_s, uint32_t fps) {
+		return animation && (elapsed_s + seconds) * fps < static_cast<double>(animation->frame_count());
+	};
+	return (config_.loop_finish && unfinished(assets_.loop, loop_elapsed_s_, config_.loop_fps)) ||
+	       (is_blinking_ && config_.blink_finish && unfinished(assets_.blink, blink_elapsed_s_, config_.blink_fps)) ||
+	       (is_idling_ && config_.idle_finish && unfinished(assets_.idle, idle_elapsed_s_, config_.idle_fps));
+}
+
+void Pose::tick(double seconds, std::mt19937 &rng, bool leaving)
 {
 	if (!assets_.loop) {
 		return;
@@ -147,7 +157,7 @@ void Pose::tick(double seconds, std::mt19937 &rng)
 		return;
 	}
 
-	if (assets_.idle) {
+	if (assets_.idle && !leaving) {
 		idle_wait_s_ -= seconds;
 		if (idle_wait_s_ <= 0.0 && !is_blinking_) {
 			is_idling_ = true;
@@ -166,6 +176,10 @@ void Pose::tick(double seconds, std::mt19937 &rng)
 			is_blinking_ = false;
 			schedule_blink(rng);
 		}
+		return;
+	}
+
+	if (leaving) {
 		return;
 	}
 
