@@ -16,6 +16,7 @@ You should have received a copy of the GNU General Public License along
 with this program. If not, see <https://www.gnu.org/licenses/>
 */
 
+#include "discord-session.hpp"
 #include "easy-pngtuber-source.hpp"
 #include "guard.hpp"
 
@@ -56,5 +57,6 @@ bool obs_module_load(void)
 
 void obs_module_unload(void)
 {
+	guarded("unload", [] { DiscordSession::shutdown(); });
 	log_message(LOG_INFO, "plugin unloaded");
 }

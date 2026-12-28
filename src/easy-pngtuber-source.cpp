@@ -134,6 +134,7 @@ constexpr const char *kDiscordClientSecret = "discord_client_secret";
 constexpr const char *kDiscordAuthorize = "discord_authorize";
 constexpr const char *kDiscordForget = "discord_forget";
 constexpr const char *kDiscordUserPick = "discord_user_pick";
+constexpr const char *kDiscordRefresh = "discord_refresh";
 constexpr const char *kDiscordUserId = "discord_user_id";
 constexpr const char *kDiscordUserName = "discord_user_name";
 constexpr const char *kDiscordHideAbsent = "discord_hide_absent";
@@ -1540,7 +1541,7 @@ bool update_discord_visibility(obs_properties_t *props, obs_data_t *settings)
 	const bool discord = is_discord_mode(settings);
 	set_options_visible(props,
 			    {kDiscordStatus, kDiscordClientId, kDiscordClientSecret, kDiscordAuthorize,
-			     kDiscordForget, kDiscordUserPick, kDiscordUserId, kDiscordHideAbsent},
+			     kDiscordForget, kDiscordUserPick, kDiscordRefresh, kDiscordUserId, kDiscordHideAbsent},
 			    discord);
 	set_options_visible(props, {kAudioSource, kLevels[kNormal].threshold_key, kYellingMotionGroup}, !discord);
 	for (size_t level = kLoud; level < kLevelCount; ++level) {
@@ -1555,17 +1556,21 @@ bool update_discord_visibility(obs_properties_t *props, obs_data_t *settings)
 
 bool on_discord_mode_modified(void *props, obs_properties_t *, obs_property_t *, obs_data_t *settings)
 {
-	return update_discord_visibility(static_cast<obs_properties_t *>(props), settings);
+	return guarded<bool>("discord mode", false, [&] {
+		return update_discord_visibility(static_cast<obs_properties_t *>(props), settings);
+	});
 }
 
 bool on_discord_credential_modified(void *data, obs_properties_t *, obs_property_t *property, obs_data_t *settings)
 {
-	const char *key = obs_property_name(property);
-	if (data && obs_data_has_user_value(settings, key)) {
-		static_cast<EasyPngTuber *>(data)->set_pending_credential(key, obs_data_get_string(settings, key));
-		obs_data_erase(settings, key);
-	}
-	return false;
+	return guarded<bool>("discord credential", false, [&] {
+		const char *key = obs_property_name(property);
+		if (data && obs_data_has_user_value(settings, key)) {
+			static_cast<EasyPngTuber *>(data)->set_pending_credential(key, obs_data_get_string(settings, key));
+			obs_data_erase(settings, key);
+		}
+		return false;
+	});
 }
 
 bool on_discord_authorize_clicked(obs_properties_t *, obs_property_t *, void *data)
@@ -1586,29 +1591,65 @@ bool on_discord_forget_clicked(obs_properties_t *, obs_property_t *, void *data)
 
 bool on_discord_user_picked(void *data, obs_properties_t *, obs_property_t *, obs_data_t *settings)
 {
-	const std::string id = obs_data_get_string(settings, kDiscordUserPick);
-	if (id == obs_data_get_string(settings, kDiscordUserId)) {
-		return false;
-	}
-	const auto session = data ? static_cast<EasyPngTuber *>(data)->discord() : nullptr;
-	obs_data_set_string(settings, kDiscordUserId, id.c_str());
-	obs_data_set_string(settings, kDiscordUserName, session ? session->name_of(id).c_str() : "");
-	if (data) {
-		obs_source_update(static_cast<EasyPngTuber *>(data)->source(), nullptr);
-	}
-	return true;
+	return guarded<bool>("discord user pick", false, [&] {
+		const std::string id = obs_data_get_string(settings, kDiscordUserPick);
+		if (id == obs_data_get_string(settings, kDiscordUserId)) {
+			return false;
+		}
+		const auto session = data ? static_cast<EasyPngTuber *>(data)->discord() : nullptr;
+		obs_data_set_string(settings, kDiscordUserId, id.c_str());
+		obs_data_set_string(settings, kDiscordUserName, session ? session->name_of(id).c_str() : "");
+		if (data) {
+			obs_source_update(static_cast<EasyPngTuber *>(data)->source(), nullptr);
+		}
+		return true;
+	});
 }
 
 bool on_discord_user_id_modified(void *data, obs_properties_t *, obs_property_t *, obs_data_t *settings)
 {
-	const std::string id = obs_data_get_string(settings, kDiscordUserId);
-	if (id == obs_data_get_string(settings, kDiscordUserPick)) {
+	return guarded<bool>("discord user id", false, [&] {
+		const std::string id = obs_data_get_string(settings, kDiscordUserId);
+		if (id == obs_data_get_string(settings, kDiscordUserPick)) {
+			return false;
+		}
+		const auto session = data ? static_cast<EasyPngTuber *>(data)->discord() : nullptr;
+		obs_data_set_string(settings, kDiscordUserPick, id.c_str());
+		obs_data_set_string(settings, kDiscordUserName, session ? session->name_of(id).c_str() : "");
 		return false;
+	});
+}
+
+void fill_user_list(obs_property_t *pick, const DiscordSnapshot &snapshot, obs_data_t *settings)
+{
+	const std::string tracked = obs_data_get_string(settings, kDiscordUserId);
+	obs_data_set_string(settings, kDiscordUserPick, tracked.c_str());
+
+	obs_property_list_clear(pick);
+	obs_property_list_add_string(pick, obs_module_text("DiscordNoUser"), "");
+	for (const auto &[id, name] : snapshot.members) {
+		obs_property_list_add_string(pick, name.c_str(), id.c_str());
 	}
-	const auto session = data ? static_cast<EasyPngTuber *>(data)->discord() : nullptr;
-	obs_data_set_string(settings, kDiscordUserPick, id.c_str());
-	obs_data_set_string(settings, kDiscordUserName, session ? session->name_of(id).c_str() : "");
-	return false;
+	if (!tracked.empty() && !snapshot.members.count(tracked)) {
+		const std::string saved = obs_data_get_string(settings, kDiscordUserName);
+		const std::string label = (saved.empty() ? tracked : saved) + " " + obs_module_text("DiscordAbsent");
+		obs_property_list_add_string(pick, label.c_str(), tracked.c_str());
+	}
+}
+
+bool on_discord_refresh_clicked(obs_properties_t *props, obs_property_t *, void *data)
+{
+	return guarded<bool>("discord refresh", false, [&] {
+		auto *tuber = static_cast<EasyPngTuber *>(data);
+		const auto session = tuber ? tuber->discord() : nullptr;
+		obs_property_t *pick = obs_properties_get(props, kDiscordUserPick);
+		if (!session || !pick) {
+			return false;
+		}
+		OBSDataAutoRelease settings = obs_source_get_settings(tuber->source());
+		fill_user_list(pick, session->snapshot(), settings);
+		return true;
+	});
 }
 
 void add_discord_options(obs_properties_t *group, const PropertyContext &context)
@@ -1627,20 +1668,11 @@ void add_discord_options(obs_properties_t *group, const PropertyContext &context
 	obs_properties_add_button2(group, kDiscordAuthorize, obs_module_text("DiscordAuthorize"), on_discord_authorize_clicked, context.tuber);
 	obs_properties_add_button2(group, kDiscordForget, obs_module_text("DiscordForget"), on_discord_forget_clicked, context.tuber);
 
-	const std::string tracked = obs_data_get_string(context.settings, kDiscordUserId);
-	obs_data_set_string(context.settings, kDiscordUserPick, tracked.c_str());
-
 	obs_property_t *pick = obs_properties_add_list(group, kDiscordUserPick, obs_module_text("DiscordUser"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(pick, obs_module_text("DiscordNoUser"), "");
-	for (const auto &[id, name] : snapshot.members) {
-		obs_property_list_add_string(pick, name.c_str(), id.c_str());
-	}
-	if (!tracked.empty() && !snapshot.members.count(tracked)) {
-		const std::string saved = obs_data_get_string(context.settings, kDiscordUserName);
-		const std::string label = (saved.empty() ? tracked : saved) + " " + obs_module_text("DiscordAbsent");
-		obs_property_list_add_string(pick, label.c_str(), tracked.c_str());
-	}
+	fill_user_list(pick, snapshot, context.settings);
 	obs_property_set_modified_callback2(pick, on_discord_user_picked, context.tuber);
+	obs_properties_add_button2(group, kDiscordRefresh, obs_module_text("DiscordRefresh"), on_discord_refresh_clicked,
+				   context.tuber);
 
 	obs_property_t *user_id = obs_properties_add_text(group, kDiscordUserId, obs_module_text("DiscordUserId"), OBS_TEXT_DEFAULT);
 	obs_property_set_modified_callback2(user_id, on_discord_user_id_modified, context.tuber);

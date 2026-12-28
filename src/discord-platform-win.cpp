@@ -116,7 +116,8 @@ bool IpcPipe::read_available(std::string &buffer)
 	return ok;
 }
 
-HttpResponse https_post_form(const std::string &host, const std::string &path, const std::string &body)
+HttpResponse https_post_form(const std::string &host, const std::string &path, const std::string &body,
+			     const std::atomic<bool> &)
 {
 	HttpResponse response;
 	const InternetHandle session(WinHttpOpen(L"DiscordBot (https://github.com/lingeriegoat/easy-pngtuber, 1.0)",

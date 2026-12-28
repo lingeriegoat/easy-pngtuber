@@ -18,6 +18,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <string>
 
@@ -45,7 +46,8 @@ struct HttpResponse {
 	std::string body;
 };
 
-HttpResponse https_post_form(const std::string &host, const std::string &path, const std::string &body);
+HttpResponse https_post_form(const std::string &host, const std::string &path, const std::string &body,
+			     const std::atomic<bool> &cancel);
 
 bool save_secret(const std::string &path, const std::string &secret);
 std::string load_secret(const std::string &path);

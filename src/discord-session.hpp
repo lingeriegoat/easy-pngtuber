@@ -33,6 +33,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <set>
 #include <string>
 #include <thread>
+#include <vector>
 
 enum class DiscordStatus {
 	NeedsSetup,
@@ -52,9 +53,12 @@ struct DiscordSnapshot {
 
 class DiscordSession {
 public:
-	static std::shared_ptr<DiscordSession> acquire();
+	using Retired = std::vector<std::unique_ptr<DiscordSession>>;
 
-	DiscordSession();
+	static std::shared_ptr<DiscordSession> acquire();
+	static void shutdown();
+
+	explicit DiscordSession(Retired previous);
 	~DiscordSession();
 	DiscordSession(const DiscordSession &) = delete;
 	DiscordSession &operator=(const DiscordSession &) = delete;
@@ -79,6 +83,8 @@ private:
 			      Rejected,
 			      Unreachable };
 
+	static void retire(DiscordSession *session) noexcept;
+	void request_stop();
 	void run();
 	void apply_command();
 	void converse();
@@ -113,6 +119,8 @@ private:
 	bool authorize_requested_ = false;
 	bool refreshed_ = false;
 	uint64_t nonce_ = 0;
+	int backoff_ms_ = 0;
+	Retired previous_;
 
 	std::thread thread_;
 };

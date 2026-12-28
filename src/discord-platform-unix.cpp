@@ -68,6 +68,11 @@ size_t append_body(char *data, size_t size, size_t count, void *body)
 	return size * count;
 }
 
+int abort_if_cancelled(void *cancel, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
+{
+	return static_cast<const std::atomic<bool> *>(cancel)->load() ? 1 : 0;
+}
+
 } // namespace
 
 struct IpcPipe::Impl {
@@ -143,7 +148,8 @@ bool IpcPipe::read_available(std::string &buffer)
 	}
 }
 
-HttpResponse https_post_form(const std::string &host, const std::string &path, const std::string &body)
+HttpResponse https_post_form(const std::string &host, const std::string &path, const std::string &body,
+			     const std::atomic<bool> &cancel)
 {
 	HttpResponse response;
 	const std::unique_ptr<CURL, void (*)(CURL *)> curl(curl_easy_init(), &curl_easy_cleanup);
@@ -159,6 +165,9 @@ HttpResponse https_post_form(const std::string &host, const std::string &path, c
 	curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &response.body);
 	curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, 10L);
 	curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
+	curl_easy_setopt(curl.get(), CURLOPT_NOPROGRESS, 0L);
+	curl_easy_setopt(curl.get(), CURLOPT_XFERINFOFUNCTION, abort_if_cancelled);
+	curl_easy_setopt(curl.get(), CURLOPT_XFERINFODATA, const_cast<std::atomic<bool> *>(&cancel));
 
 	long status = 0;
 	if (curl_easy_perform(curl.get()) == CURLE_OK) {

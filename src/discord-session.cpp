@@ -39,6 +39,8 @@ constexpr size_t kHeaderSize = 8;
 constexpr size_t kMaxFrameSize = 4 * 1024 * 1024;
 constexpr int kPollMs = 10;
 constexpr int kRetryMs = 3000;
+constexpr int kMinBackoffMs = 5000;
+constexpr int kMaxBackoffMs = 5 * 60 * 1000;
 constexpr const char *kRedirectUri = "http://localhost";
 
 uint32_t read_le32(const std::string &buffer, size_t offset)
@@ -77,6 +79,26 @@ bool is_snowflake(const std::string &id)
 	return !id.empty() && std::all_of(id.begin(), id.end(), [](unsigned char c) { return std::isdigit(c); });
 }
 
+std::mutex &retired_mutex()
+{
+	static std::mutex mutex;
+	return mutex;
+}
+
+DiscordSession::Retired &retired_sessions()
+{
+	static DiscordSession::Retired sessions;
+	return sessions;
+}
+
+DiscordSession::Retired take_retired()
+{
+	DiscordSession::Retired taken;
+	std::lock_guard lock(retired_mutex());
+	taken.swap(retired_sessions());
+	return taken;
+}
+
 } // namespace
 
 std::shared_ptr<DiscordSession> DiscordSession::acquire()
@@ -87,23 +109,43 @@ std::shared_ptr<DiscordSession> DiscordSession::acquire()
 	std::lock_guard lock(mutex);
 	std::shared_ptr<DiscordSession> session = shared.lock();
 	if (!session) {
-		session = std::make_shared<DiscordSession>();
+		session = std::shared_ptr<DiscordSession>(new DiscordSession(take_retired()), &DiscordSession::retire);
 		shared = session;
 	}
 	return session;
 }
 
-DiscordSession::DiscordSession()
-	: thread_([this] { run(); }) {}
+void DiscordSession::shutdown()
+{
+	take_retired().clear();
+}
+
+void DiscordSession::retire(DiscordSession *session) noexcept
+{
+	std::unique_ptr<DiscordSession> owned(session);
+	owned->request_stop();
+	guarded("discord retire", [&] {
+		std::lock_guard lock(retired_mutex());
+		retired_sessions().push_back(std::move(owned));
+	});
+}
+
+DiscordSession::DiscordSession(Retired previous)
+	: previous_(std::move(previous)), thread_([this] { run(); }) {}
 
 DiscordSession::~DiscordSession()
+{
+	request_stop();
+	thread_.join();
+}
+
+void DiscordSession::request_stop()
 {
 	{
 		std::lock_guard lock(mutex_);
 		stop_ = true;
 	}
 	wake_.notify_all();
-	thread_.join();
 }
 
 void DiscordSession::authorize(std::string client_id, std::string client_secret)
@@ -172,6 +214,7 @@ bool DiscordSession::wait(int milliseconds)
 
 void DiscordSession::run()
 {
+	previous_.clear();
 	guarded("discord login", [this] { login_ = load_discord_login(); });
 
 	while (!stop_) {
@@ -187,7 +230,7 @@ void DiscordSession::run()
 				set_channel(nullptr);
 			}
 		});
-		wait(kRetryMs);
+		wait(std::max(kRetryMs, backoff_ms_));
 	}
 }
 
@@ -202,6 +245,7 @@ void DiscordSession::apply_command()
 		return;
 	}
 
+	backoff_ms_ = 0;
 	set_status(DiscordStatus::Connecting);
 	if (command->forget) {
 		login_ = {};
@@ -358,9 +402,7 @@ bool DiscordSession::handle_message(const std::string &json)
 		if (user) {
 			const char *id = obs_data_get_string(user, "id");
 			speaking_.erase(id);
-			if (state_.members.erase(id)) {
-				++revision_;
-			}
+			state_.members.erase(id);
 		}
 	}
 	return true;
@@ -410,7 +452,9 @@ bool DiscordSession::on_authorized(obs_data_t *data, bool failed)
 
 bool DiscordSession::authenticate()
 {
-	set_status(DiscordStatus::Connecting);
+	if (backoff_ms_ == 0) {
+		set_status(DiscordStatus::Connecting);
+	}
 	OBSDataAutoRelease args = obs_data_create();
 	obs_data_set_string(args, "access_token", login_.access_token.c_str());
 	return send_command("AUTHENTICATE", args);
@@ -419,6 +463,7 @@ bool DiscordSession::authenticate()
 bool DiscordSession::on_authenticated(obs_data_t *data, bool failed)
 {
 	if (!failed) {
+		backoff_ms_ = 0;
 		OBSDataAutoRelease none = obs_data_create();
 		set_status(DiscordStatus::NotInChannel);
 		return send_command("SUBSCRIBE", none, "VOICE_CHANNEL_SELECT") &&
@@ -433,6 +478,7 @@ bool DiscordSession::on_authenticated(obs_data_t *data, bool failed)
 			return authenticate();
 		}
 		if (result == Exchange::Unreachable) {
+			backoff_ms_ = std::clamp(backoff_ms_ * 2, kMinBackoffMs, kMaxBackoffMs);
 			set_status(DiscordStatus::Connecting, "could not reach discord.com");
 			return false;
 		}
@@ -447,7 +493,8 @@ DiscordSession::Exchange DiscordSession::request_tokens(const std::string &grant
 	const platform::HttpResponse response = platform::https_post_form(
 		"discord.com", "/api/oauth2/token",
 		grant + "&client_id=" + url_encode(login_.client_id) +
-			"&client_secret=" + url_encode(login_.client_secret));
+			"&client_secret=" + url_encode(login_.client_secret),
+		stop_);
 	if (response.status == 400 || response.status == 401) {
 		return Exchange::Rejected;
 	}
@@ -469,7 +516,6 @@ bool DiscordSession::set_channel(obs_data_t *channel)
 		std::lock_guard lock(mutex_);
 		speaking_.clear();
 		state_.members.clear();
-		++revision_;
 	}
 	if (channel) {
 		OBSDataArrayAutoRelease states = obs_data_get_array(channel, "voice_states");
@@ -477,6 +523,9 @@ bool DiscordSession::set_channel(obs_data_t *channel)
 			OBSDataAutoRelease state = obs_data_array_item(states, index);
 			set_member(state);
 		}
+	}
+	if (previous != id) {
+		++revision_;
 	}
 	if (!channel && previous.empty()) {
 		return true;
@@ -507,9 +556,5 @@ void DiscordSession::set_member(obs_data_t *voice_state)
 
 	std::lock_guard lock(mutex_);
 	names_[id] = name;
-	std::string &member = state_.members[id];
-	if (member != name) {
-		member = name;
-		++revision_;
-	}
+	state_.members[id] = name;
 }
