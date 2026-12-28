@@ -18,6 +18,10 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "discord-platform.hpp"
 
+#include <util/platform.h>
+
+#include <cstdio>
+
 #include <windows.h>
 #include <wincrypt.h>
 #include <winhttp.h>
@@ -25,6 +29,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 namespace platform {
 
 namespace {
+
+using File = std::unique_ptr<FILE, int (*)(FILE *)>;
 
 struct InternetCloser {
 	void operator()(HINTERNET handle) const { WinHttpCloseHandle(handle); }
@@ -51,11 +57,6 @@ std::string crypt(const std::string &input, bool protect)
 }
 
 } // namespace
-
-bool discord_supported()
-{
-	return true;
-}
 
 struct IpcPipe::Impl {
 	HANDLE handle = INVALID_HANDLE_VALUE;
@@ -155,14 +156,39 @@ HttpResponse https_post_form(const std::string &host, const std::string &path, c
 	return response;
 }
 
-std::string protect_secret(const std::string &plain)
+bool save_secret(const std::string &path, const std::string &secret)
 {
-	return crypt(plain, true);
+	const std::string cipher = crypt(secret, true);
+	const std::string temp = path + ".tmp";
+	bool written = false;
+	if (const File file{os_fopen(temp.c_str(), "wb"), &std::fclose}; file && !cipher.empty()) {
+		written = std::fwrite(cipher.data(), 1, cipher.size(), file.get()) == cipher.size();
+	}
+	if (!written || os_safe_replace(path.c_str(), temp.c_str(), nullptr) != 0) {
+		os_unlink(temp.c_str());
+		return false;
+	}
+	return true;
 }
 
-std::string unprotect_secret(const std::string &cipher)
+std::string load_secret(const std::string &path)
 {
+	const File file(os_fopen(path.c_str(), "rb"), &std::fclose);
+	if (!file) {
+		return {};
+	}
+	std::string cipher;
+	char chunk[1024];
+	for (size_t read; (read = std::fread(chunk, 1, sizeof(chunk), file.get())) > 0;) {
+		cipher.append(chunk, read);
+	}
 	return crypt(cipher, false);
+}
+
+void delete_secret(const std::string &path)
+{
+	os_unlink(path.c_str());
+	os_unlink((path + ".tmp").c_str());
 }
 
 } // namespace platform

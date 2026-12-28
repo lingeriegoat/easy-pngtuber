@@ -94,7 +94,7 @@ std::shared_ptr<DiscordSession> DiscordSession::acquire()
 }
 
 DiscordSession::DiscordSession()
-	: login_(load_discord_login()), thread_([this] { run(); }) {}
+	: thread_([this] { run(); }) {}
 
 DiscordSession::~DiscordSession()
 {
@@ -172,6 +172,8 @@ bool DiscordSession::wait(int milliseconds)
 
 void DiscordSession::run()
 {
+	guarded("discord login", [this] { login_ = load_discord_login(); });
+
 	while (!stop_) {
 		guarded("discord", [this] {
 			apply_command();

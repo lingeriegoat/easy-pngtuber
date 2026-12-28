@@ -23,8 +23,6 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 namespace platform {
 
-bool discord_supported();
-
 class IpcPipe {
 public:
 	IpcPipe();
@@ -49,7 +47,8 @@ struct HttpResponse {
 
 HttpResponse https_post_form(const std::string &host, const std::string &path, const std::string &body);
 
-std::string protect_secret(const std::string &plain);
-std::string unprotect_secret(const std::string &cipher);
+bool save_secret(const std::string &path, const std::string &secret);
+std::string load_secret(const std::string &path);
+void delete_secret(const std::string &path);
 
 } // namespace platform

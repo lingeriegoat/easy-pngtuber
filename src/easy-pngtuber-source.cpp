@@ -468,7 +468,7 @@ void set_pose_defaults(obs_data_t *settings, const PoseKeys &keys)
 
 bool is_discord_mode(obs_data_t *settings)
 {
-	return platform::discord_supported() && obs_data_get_bool(settings, kDiscordMode);
+	return obs_data_get_bool(settings, kDiscordMode);
 }
 
 obs_source_t *resolve_audio_source(const std::string &name)
@@ -1720,16 +1720,11 @@ obs_properties_t *build_properties(void *data)
 	const PropertyContext context{settings, static_cast<EasyPngTuber *>(data)};
 
 	obs_properties_t *general = obs_properties_create();
-	obs_property_t *discord_mode = nullptr;
-	if (platform::discord_supported()) {
-		discord_mode = obs_properties_add_bool(general, kDiscordMode, obs_module_text("DiscordMode"));
-	}
+	obs_property_t *discord_mode = obs_properties_add_bool(general, kDiscordMode, obs_module_text("DiscordMode"));
 	obs_property_t *sources = obs_properties_add_list(general, kAudioSource, obs_module_text("Microphone"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(sources, obs_module_text("DefaultMicAux"), "");
 	obs_enum_sources(add_audio_source, sources);
-	if (discord_mode) {
-		add_discord_options(general, context);
-	}
+	add_discord_options(general, context);
 	obs_properties_add_bool(general, kFlipHorizontal, obs_module_text("FlipHorizontal"));
 	obs_properties_add_bool(general, kFlipVertical, obs_module_text("FlipVertical"));
 	obs_property_t *unload = obs_properties_add_bool(general, kUnloadWhenHidden, obs_module_text("UnloadWhenHidden"));
@@ -1772,10 +1767,8 @@ obs_properties_t *build_properties(void *data)
 	add_settings_backup(props);
 	add_attribution(props);
 
-	if (discord_mode) {
-		obs_property_set_modified_callback2(discord_mode, on_discord_mode_modified, props);
-		update_discord_visibility(props, settings);
-	}
+	obs_property_set_modified_callback2(discord_mode, on_discord_mode_modified, props);
+	update_discord_visibility(props, settings);
 
 	return props;
 }
