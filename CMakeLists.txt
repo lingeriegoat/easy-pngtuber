@@ -24,6 +24,11 @@ target_sources(
     src/animation.hpp
     src/audio-level.cpp
     src/audio-level.hpp
+    src/discord-login.cpp
+    src/discord-login.hpp
+    src/discord-platform.hpp
+    src/discord-session.cpp
+    src/discord-session.hpp
     src/easy-pngtuber-source.cpp
     src/easy-pngtuber-source.hpp
     src/guard.hpp
@@ -35,6 +40,13 @@ target_sources(
     src/pose.cpp
     src/pose.hpp
 )
+
+if(WIN32)
+  target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/discord-platform-win.cpp)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE crypt32 winhttp)
+else()
+  target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/discord-platform-stub.cpp)
+endif()
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 

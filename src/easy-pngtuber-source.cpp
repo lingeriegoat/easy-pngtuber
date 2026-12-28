@@ -19,6 +19,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "easy-pngtuber-source.hpp"
 
 #include "audio-level.hpp"
+#include "discord-session.hpp"
 #include "guard.hpp"
 #include "motion.hpp"
 #include "pose.hpp"
@@ -124,6 +125,15 @@ constexpr std::array<LevelSpec, kLevelCount> kLevels = {{
 
 constexpr const char *kAudioSource = "audio_source";
 constexpr const char *kReleaseDelayMs = "release_delay_ms";
+constexpr const char *kDiscordMode = "discord_mode";
+constexpr const char *kDiscordStatus = "discord_status";
+constexpr const char *kDiscordClientId = "discord_client_id";
+constexpr const char *kDiscordClientSecret = "discord_client_secret";
+constexpr const char *kDiscordAuthorize = "discord_authorize";
+constexpr const char *kDiscordForget = "discord_forget";
+constexpr const char *kDiscordUserPick = "discord_user_pick";
+constexpr const char *kDiscordUserId = "discord_user_id";
+constexpr const char *kDiscordUserName = "discord_user_name";
 constexpr const char *kIdleFolder = "base_idle_folder";
 constexpr const char *kIdleFps = "base_idle_fps";
 constexpr const char *kIdleMinIntervalMs = "base_idle_min_interval_ms";
@@ -323,8 +333,8 @@ struct ColorKeys {
 
 	std::vector<const char *> all() const
 	{
-		return {tint_color.c_str(),  tint_strength.c_str(), brightness.c_str(),   opacity.c_str(),
-			hue.c_str(),         saturation.c_str(),    pulse_amount.c_str(), pulse_speed.c_str()};
+		return {tint_color.c_str(), tint_strength.c_str(), brightness.c_str(), opacity.c_str(),
+			hue.c_str(), saturation.c_str(), pulse_amount.c_str(), pulse_speed.c_str()};
 	}
 };
 
@@ -361,7 +371,9 @@ struct ColorParams {
 
 ColorParams blend_color_params(const ColorParams &from, const ColorParams &to, float t)
 {
-	const auto mix = [t](float a, float b) { return a + (b - a) * t; };
+	const auto mix = [t](float a, float b) {
+		return a + (b - a) * t;
+	};
 	ColorParams out;
 	out.tint_r = mix(from.tint_r, to.tint_r);
 	out.tint_g = mix(from.tint_g, to.tint_g);
@@ -380,7 +392,9 @@ ColorParams apply_color_pulse(const ColorParams &params, double phase)
 {
 	const float wave = 0.5f + 0.5f * static_cast<float>(std::sin(phase));
 	const float mix = 1.0f - params.pulse_amount * (1.0f - wave);
-	const auto toward = [mix](float identity, float value) { return identity + (value - identity) * mix; };
+	const auto toward = [mix](float identity, float value) {
+		return identity + (value - identity) * mix;
+	};
 	ColorParams out = params;
 	out.tint_strength = params.tint_strength * mix;
 	out.brightness = toward(1.0f, params.brightness);
@@ -451,6 +465,11 @@ void set_pose_defaults(obs_data_t *settings, const PoseKeys &keys)
 	obs_data_set_default_int(settings, keys.blink_max_interval_ms, kDefaultBlinkMaxIntervalMs);
 }
 
+bool is_discord_mode(obs_data_t *settings)
+{
+	return platform::discord_supported() && obs_data_get_bool(settings, kDiscordMode);
+}
+
 obs_source_t *resolve_audio_source(const std::string &name)
 {
 	return name.empty() ? obs_get_output_source(kMicAuxChannel) : obs_get_source_by_name(name.c_str());
@@ -478,6 +497,20 @@ public:
 	obs_source_t *source() const { return source_; }
 	void tick(float seconds);
 	void render();
+	void save(obs_data_t *settings);
+	void authorize_discord();
+
+	std::shared_ptr<DiscordSession> discord() const
+	{
+		std::lock_guard lock(mutex_);
+		return discord_;
+	}
+
+	void set_pending_credential(const char *key, const char *value)
+	{
+		std::lock_guard lock(mutex_);
+		(std::strcmp(key, kDiscordClientSecret) == 0 ? pending_client_secret_ : pending_client_id_) = value;
+	}
 
 	bool is_over_limit(const std::string &folder) const
 	{
@@ -503,9 +536,11 @@ private:
 	void load_poses(const std::array<PoseConfig, kLevelCount> &configs, bool force_reload, bool load_images);
 	void sync_image_residency(bool showing);
 	void suspend();
+	void detach_audio();
+	size_t detect_mic_level(double seconds);
 	void refresh_audio_source(double seconds);
 	size_t detect_level(float peak_db) const;
-	void update_held_level(float peak_db, double seconds);
+	void update_held_level(size_t detected, double seconds);
 	Pose *select_pose();
 	gs_effect_t *avatar_effect();
 
@@ -536,6 +571,12 @@ private:
 	std::array<ColorParams, kLevelCount + 1> color_sets_{};
 	ColorParams color_current_;
 	ColorParams color_effective_;
+
+	std::shared_ptr<DiscordSession> discord_;
+	std::string discord_user_id_;
+	std::string pending_client_id_;
+	std::string pending_client_secret_;
+	uint64_t discord_revision_ = 0;
 
 	std::string audio_source_name_;
 	double audio_refresh_s_ = 0.0;
@@ -598,8 +639,14 @@ void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 {
 	std::lock_guard update_lock(update_mutex_);
 
+	const bool discord_mode = is_discord_mode(settings);
+	std::shared_ptr<DiscordSession> discord = discord_mode ? DiscordSession::acquire() : nullptr;
+
 	std::array<PoseConfig, kLevelCount> configs;
 	for (size_t level = 0; level < kLevelCount; ++level) {
+		if (discord_mode && level > kNormal) {
+			continue;
+		}
 		configs[level] = read_pose_config(settings, kLevels[level].keys);
 		if (level == kIdle) {
 			read_idle_config(settings, configs[level]);
@@ -611,7 +658,7 @@ void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 
 	const MotionConfig motion = read_motion_config(settings, kMotionKeys);
 	std::optional<MotionConfig> yelling_motion;
-	if (obs_data_get_bool(settings, kYellingMotionOverride)) {
+	if (!discord_mode && obs_data_get_bool(settings, kYellingMotionOverride)) {
 		yelling_motion = read_motion_config(settings, kYellingMotionKeys);
 	}
 
@@ -622,6 +669,12 @@ void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 		thresholds_db_[level] = static_cast<float>(
 			std::isfinite(threshold_db) ? threshold_db : kLevels[level].default_threshold_db);
 	}
+	if (discord_ != discord) {
+		discord_revision_ = 0;
+	}
+	// Swapped so a released session is destroyed after the lock.
+	discord_.swap(discord);
+	discord_user_id_ = obs_data_get_string(settings, kDiscordUserId);
 	audio_source_name_ = obs_data_get_string(settings, kAudioSource);
 	audio_refresh_s_ = 0.0;
 	release_delay_s_ =
@@ -671,14 +724,49 @@ void EasyPngTuber::suspend()
 	}
 	suspended_ = true;
 
-	audio_.detach();
-	attached_source_ = nullptr;
-	audio_.consume_peak_db();
+	detach_audio();
 
 	std::lock_guard lock(mutex_);
 	audio_refresh_s_ = 0.0;
 	held_level_ = kIdle;
 	hold_s_ = 0.0;
+}
+
+void EasyPngTuber::detach_audio()
+{
+	audio_.detach();
+	attached_source_ = nullptr;
+	audio_.consume_peak_db();
+}
+
+void EasyPngTuber::save(obs_data_t *settings)
+{
+	// Credentials belong in the encrypted shared login, never in the scene collection.
+	obs_data_erase(settings, kDiscordClientId);
+	obs_data_erase(settings, kDiscordClientSecret);
+
+	if (const auto session = discord()) {
+		const std::string name = session->name_of(obs_data_get_string(settings, kDiscordUserId));
+		if (!name.empty()) {
+			obs_data_set_string(settings, kDiscordUserName, name.c_str());
+		}
+	}
+}
+
+void EasyPngTuber::authorize_discord()
+{
+	std::shared_ptr<DiscordSession> session;
+	std::string client_id;
+	std::string client_secret;
+	{
+		std::lock_guard lock(mutex_);
+		session = discord_;
+		client_id.swap(pending_client_id_);
+		client_secret.swap(pending_client_secret_);
+	}
+	if (session) {
+		session->authorize(std::move(client_id), std::move(client_secret));
+	}
 }
 
 void EasyPngTuber::reload()
@@ -727,9 +815,8 @@ size_t EasyPngTuber::detect_level(float peak_db) const
 	return kIdle;
 }
 
-void EasyPngTuber::update_held_level(float peak_db, double seconds)
+void EasyPngTuber::update_held_level(size_t detected, double seconds)
 {
-	const size_t detected = detect_level(peak_db);
 	if (detected != kIdle && detected >= held_level_) {
 		held_level_ = detected;
 		hold_s_ = release_delay_s_;
@@ -752,16 +839,8 @@ Pose *EasyPngTuber::select_pose()
 	return &poses_[kIdle];
 }
 
-void EasyPngTuber::tick(float seconds)
+size_t EasyPngTuber::detect_mic_level(double seconds)
 {
-	const bool showing = obs_source_showing(source_);
-	sync_image_residency(showing);
-	if (!showing) {
-		suspend();
-		return;
-	}
-	suspended_ = false;
-
 	refresh_audio_source(seconds);
 	float peak_db = audio_.consume_peak_db();
 	if (attached_source_) {
@@ -772,8 +851,46 @@ void EasyPngTuber::tick(float seconds)
 	}
 
 	std::lock_guard lock(mutex_);
+	return detect_level(peak_db);
+}
 
-	update_held_level(peak_db, seconds);
+void EasyPngTuber::tick(float seconds)
+{
+	const bool showing = obs_source_showing(source_);
+	sync_image_residency(showing);
+	if (!showing) {
+		suspend();
+		return;
+	}
+	suspended_ = false;
+
+	std::shared_ptr<DiscordSession> discord;
+	std::string user_id;
+	bool discord_changed = false;
+	{
+		std::lock_guard lock(mutex_);
+		discord = discord_;
+		user_id = discord_user_id_;
+		if (discord && discord_revision_ != discord->revision()) {
+			discord_revision_ = discord->revision();
+			discord_changed = true;
+		}
+	}
+	if (discord_changed) {
+		obs_source_update_properties(source_);
+	}
+
+	size_t detected = kIdle;
+	if (discord) {
+		detach_audio();
+		detected = discord->is_speaking(user_id) ? kNormal : kIdle;
+	} else {
+		detected = detect_mic_level(seconds);
+	}
+
+	std::lock_guard lock(mutex_);
+
+	update_held_level(detected, seconds);
 	idle_elapsed_s_ = held_level_ == kIdle ? idle_elapsed_s_ + seconds : 0.0;
 	const float grey_target = idle_grey_enabled_ && held_level_ == kIdle && idle_elapsed_s_ >= idle_delay_s_ ? 1.0f : 0.0f;
 	if (idle_transition_s_ > 0.0) {
@@ -1081,7 +1198,10 @@ void add_yelling_motion_group(obs_properties_t *props, obs_data_t *settings)
 	obs_properties_add_group(props, kYellingMotionGroup, obs_module_text("YellingMotionGroup"), OBS_GROUP_NORMAL, group);
 }
 
-enum class SettingType { Int, Bool, String, Double };
+enum class SettingType { Int,
+			 Bool,
+			 String,
+			 Double };
 
 struct SettingKey {
 	const char *name;
@@ -1092,6 +1212,9 @@ std::vector<SettingKey> backup_keys()
 {
 	std::vector<SettingKey> keys = {
 		{kAudioSource, SettingType::String},
+		{kDiscordMode, SettingType::Bool},
+		{kDiscordUserId, SettingType::String},
+		{kDiscordUserName, SettingType::String},
 		{kReleaseDelayMs, SettingType::Int},
 		{kUnloadWhenHidden, SettingType::Bool},
 		{kFlipHorizontal, SettingType::Bool},
@@ -1186,7 +1309,9 @@ bool on_export_settings_modified(obs_properties_t *, obs_property_t *, obs_data_
 	});
 }
 
-bool on_import_settings_modified(obs_properties_t *, obs_property_t *, obs_data_t *settings)
+bool update_discord_visibility(obs_properties_t *props, obs_data_t *settings);
+
+bool on_import_settings_modified(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
 {
 	return guarded<bool>("import settings", false, [&] {
 		const std::string path = obs_data_get_string(settings, kImportSettingsPath);
@@ -1205,6 +1330,7 @@ bool on_import_settings_modified(obs_properties_t *, obs_property_t *, obs_data_
 				copy_setting(imported, settings, key);
 			}
 		}
+		update_discord_visibility(props, settings);
 		return true;
 	});
 }
@@ -1279,7 +1405,8 @@ bool update_color_options(obs_properties_t *group, obs_data_t *settings)
 	bool changed = set_options_visible(group, color_keys(0).all(), enabled && !per_state);
 	changed = set_options_visible(group, {kColorPerState, kColorTransitionMs}, enabled) || changed;
 	for (size_t level = 0; level < kLevelCount; ++level) {
-		changed = set_group_visible(group, kColorSets[level + 1].group_id, enabled && per_state) || changed;
+		const bool available = !(is_discord_mode(settings) && level > kNormal);
+		changed = set_group_visible(group, kColorSets[level + 1].group_id, enabled && per_state && available) || changed;
 	}
 	return changed;
 }
@@ -1308,6 +1435,148 @@ void add_color_group(obs_properties_t *props, obs_data_t *settings)
 
 	update_color_options(group, settings);
 	obs_properties_add_group(props, kColorGroup, obs_module_text("ColorGroup"), OBS_GROUP_NORMAL, group);
+}
+
+std::string discord_status_text(const DiscordSnapshot &snapshot)
+{
+	const char *key = "DiscordConnecting";
+	switch (snapshot.status) {
+	case DiscordStatus::NeedsSetup:
+		key = "DiscordNeedsSetup";
+		break;
+	case DiscordStatus::NotRunning:
+		key = "DiscordNotRunning";
+		break;
+	case DiscordStatus::Connecting:
+		break;
+	case DiscordStatus::NeedsAuthorization:
+		key = "DiscordNeedsAuthorization";
+		break;
+	case DiscordStatus::Authorizing:
+		key = "DiscordAuthorizing";
+		break;
+	case DiscordStatus::NotInChannel:
+		key = "DiscordNotInChannel";
+		break;
+	case DiscordStatus::InChannel:
+		key = "DiscordInChannel";
+		break;
+	}
+	std::string text = obs_module_text(key);
+	if (!snapshot.error.empty()) {
+		text += " (" + snapshot.error + ")";
+	}
+	return text;
+}
+
+bool update_discord_visibility(obs_properties_t *props, obs_data_t *settings)
+{
+	const bool discord = is_discord_mode(settings);
+	set_options_visible(props,
+			    {kDiscordStatus, kDiscordClientId, kDiscordClientSecret, kDiscordAuthorize,
+			     kDiscordForget, kDiscordUserPick, kDiscordUserId},
+			    discord);
+	set_options_visible(props, {kAudioSource, kLevels[kNormal].threshold_key, kYellingMotionGroup}, !discord);
+	for (size_t level = kLoud; level < kLevelCount; ++level) {
+		const LevelSpec &spec = kLevels[level];
+		set_options_visible(props, {spec.activation_group_id, spec.pose_group_id, spec.blink_group_id}, !discord);
+	}
+	if (obs_property_t *color = obs_properties_get(props, kColorGroup)) {
+		update_color_options(obs_property_group_content(color), settings);
+	}
+	return true;
+}
+
+bool on_discord_mode_modified(void *props, obs_properties_t *, obs_property_t *, obs_data_t *settings)
+{
+	return update_discord_visibility(static_cast<obs_properties_t *>(props), settings);
+}
+
+bool on_discord_credential_modified(void *data, obs_properties_t *, obs_property_t *property, obs_data_t *settings)
+{
+	const char *key = obs_property_name(property);
+	if (data && obs_data_has_user_value(settings, key)) {
+		static_cast<EasyPngTuber *>(data)->set_pending_credential(key, obs_data_get_string(settings, key));
+		obs_data_erase(settings, key);
+	}
+	return false;
+}
+
+bool on_discord_authorize_clicked(obs_properties_t *, obs_property_t *, void *data)
+{
+	with_tuber(data, "discord authorize", [](EasyPngTuber &tuber) { tuber.authorize_discord(); });
+	return false;
+}
+
+bool on_discord_forget_clicked(obs_properties_t *, obs_property_t *, void *data)
+{
+	with_tuber(data, "discord forget", [](EasyPngTuber &tuber) {
+		if (const auto session = tuber.discord()) {
+			session->forget_login();
+		}
+	});
+	return false;
+}
+
+bool on_discord_user_picked(void *data, obs_properties_t *, obs_property_t *, obs_data_t *settings)
+{
+	const std::string id = obs_data_get_string(settings, kDiscordUserPick);
+	if (id == obs_data_get_string(settings, kDiscordUserId)) {
+		return false;
+	}
+	const auto session = data ? static_cast<EasyPngTuber *>(data)->discord() : nullptr;
+	obs_data_set_string(settings, kDiscordUserId, id.c_str());
+	obs_data_set_string(settings, kDiscordUserName, session ? session->name_of(id).c_str() : "");
+	if (data) {
+		// OBS queued the update before this callback changed the ID, so queue another.
+		obs_source_update(static_cast<EasyPngTuber *>(data)->source(), nullptr);
+	}
+	return true;
+}
+
+bool on_discord_user_id_modified(void *data, obs_properties_t *, obs_property_t *, obs_data_t *settings)
+{
+	const std::string id = obs_data_get_string(settings, kDiscordUserId);
+	if (id == obs_data_get_string(settings, kDiscordUserPick)) {
+		return false;
+	}
+	const auto session = data ? static_cast<EasyPngTuber *>(data)->discord() : nullptr;
+	obs_data_set_string(settings, kDiscordUserPick, id.c_str());
+	obs_data_set_string(settings, kDiscordUserName, session ? session->name_of(id).c_str() : "");
+	return false;
+}
+
+void add_discord_options(obs_properties_t *group, const PropertyContext &context)
+{
+	const auto session = context.tuber ? context.tuber->discord() : nullptr;
+	const DiscordSnapshot snapshot = session ? session->snapshot() : DiscordSnapshot{};
+
+	obs_properties_add_text(group, kDiscordStatus, discord_status_text(snapshot).c_str(), OBS_TEXT_INFO);
+
+	obs_property_t *client_id = obs_properties_add_text(group, kDiscordClientId, obs_module_text("DiscordClientId"), OBS_TEXT_DEFAULT);
+	obs_property_set_modified_callback2(client_id, on_discord_credential_modified, context.tuber);
+	obs_property_t *secret = obs_properties_add_text(group, kDiscordClientSecret, obs_module_text("DiscordClientSecret"), OBS_TEXT_PASSWORD);
+	obs_property_set_modified_callback2(secret, on_discord_credential_modified, context.tuber);
+	obs_properties_add_button2(group, kDiscordAuthorize, obs_module_text("DiscordAuthorize"), on_discord_authorize_clicked, context.tuber);
+	obs_properties_add_button2(group, kDiscordForget, obs_module_text("DiscordForget"), on_discord_forget_clicked, context.tuber);
+
+	const std::string tracked = obs_data_get_string(context.settings, kDiscordUserId);
+	obs_data_set_string(context.settings, kDiscordUserPick, tracked.c_str());
+
+	obs_property_t *pick = obs_properties_add_list(group, kDiscordUserPick, obs_module_text("DiscordUser"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(pick, obs_module_text("DiscordNoUser"), "");
+	for (const auto &[id, name] : snapshot.members) {
+		obs_property_list_add_string(pick, name.c_str(), id.c_str());
+	}
+	if (!tracked.empty() && !snapshot.members.count(tracked)) {
+		const std::string saved = obs_data_get_string(context.settings, kDiscordUserName);
+		const std::string label = (saved.empty() ? tracked : saved) + " " + obs_module_text("DiscordAbsent");
+		obs_property_list_add_string(pick, label.c_str(), tracked.c_str());
+	}
+	obs_property_set_modified_callback2(pick, on_discord_user_picked, context.tuber);
+
+	obs_property_t *user_id = obs_properties_add_text(group, kDiscordUserId, obs_module_text("DiscordUserId"), OBS_TEXT_DEFAULT);
+	obs_property_set_modified_callback2(user_id, on_discord_user_id_modified, context.tuber);
 }
 
 void add_settings_backup(obs_properties_t *props)
@@ -1345,8 +1614,14 @@ void source_update(void *data, obs_data_t *settings)
 	with_tuber(data, "update", [&](EasyPngTuber &tuber) { tuber.update(settings); });
 }
 
+void source_save(void *data, obs_data_t *settings)
+{
+	with_tuber(data, "save", [&](EasyPngTuber &tuber) { tuber.save(settings); });
+}
+
 void set_defaults(obs_data_t *settings)
 {
+	obs_data_set_default_bool(settings, kDiscordMode, false);
 	obs_data_set_default_int(settings, kReleaseDelayMs, kDefaultReleaseDelayMs);
 	obs_data_set_default_bool(settings, kUnloadWhenHidden, false);
 	set_error_default(settings, kIdleFolder);
@@ -1395,9 +1670,16 @@ obs_properties_t *build_properties(void *data)
 	const PropertyContext context{settings, static_cast<EasyPngTuber *>(data)};
 
 	obs_properties_t *general = obs_properties_create();
+	obs_property_t *discord_mode = nullptr;
+	if (platform::discord_supported()) {
+		discord_mode = obs_properties_add_bool(general, kDiscordMode, obs_module_text("DiscordMode"));
+	}
 	obs_property_t *sources = obs_properties_add_list(general, kAudioSource, obs_module_text("Microphone"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(sources, obs_module_text("DefaultMicAux"), "");
 	obs_enum_sources(add_audio_source, sources);
+	if (discord_mode) {
+		add_discord_options(general, context);
+	}
 	obs_properties_add_bool(general, kFlipHorizontal, obs_module_text("FlipHorizontal"));
 	obs_properties_add_bool(general, kFlipVertical, obs_module_text("FlipVertical"));
 	obs_property_t *unload = obs_properties_add_bool(general, kUnloadWhenHidden, obs_module_text("UnloadWhenHidden"));
@@ -1439,6 +1721,11 @@ obs_properties_t *build_properties(void *data)
 	add_color_group(props, settings);
 	add_settings_backup(props);
 	add_attribution(props);
+
+	if (discord_mode) {
+		obs_property_set_modified_callback2(discord_mode, on_discord_mode_modified, props);
+		update_discord_visibility(props, settings);
+	}
 
 	return props;
 }
@@ -1486,6 +1773,7 @@ void register_easy_pngtuber_source()
 	info.create = source_create;
 	info.destroy = source_destroy;
 	info.update = source_update;
+	info.save = source_save;
 	info.get_defaults = source_get_defaults;
 	info.get_properties = source_get_properties;
 	info.video_tick = source_video_tick;
