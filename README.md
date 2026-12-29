@@ -10,6 +10,9 @@ A little support goes a long way! If you’d like to help me keep creating, you 
 
 Please note that donations are entirely optional, if you want new features in the plugin or just want to ask questions, please do not donate just for that reason. You can ask questions here, on the OBS forums, or on my twitch stream when I am live.
 
+Need additional help? You can try visiting the discord server!
+
+[<img width="320" height="340" alt="discord icon" src="https://github.com/user-attachments/assets/c5bf0624-fcca-4226-89f1-bbf791a7d6be" />](https://discord.gg/HgZ2XA9B2u)
 
 
 # Easy PNGTuber
