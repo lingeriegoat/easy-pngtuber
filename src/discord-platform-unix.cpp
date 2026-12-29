@@ -18,6 +18,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "discord-platform.hpp"
 
+#include "guard.hpp"
+
 #include <curl/curl.h>
 
 #include <sys/socket.h>
@@ -64,8 +66,10 @@ int connect_socket(const std::string &path)
 
 size_t append_body(char *data, size_t size, size_t count, void *body)
 {
-	static_cast<std::string *>(body)->append(data, size * count);
-	return size * count;
+	return guarded<size_t>("discord response", 0, [&] {
+		static_cast<std::string *>(body)->append(data, size * count);
+		return size * count;
+	});
 }
 
 int abort_if_cancelled(void *cancel, curl_off_t, curl_off_t, curl_off_t, curl_off_t)

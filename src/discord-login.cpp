@@ -64,7 +64,8 @@ void save_discord_login(const DiscordLogin &login)
 	obs_data_set_string(data, "refresh_token", login.refresh_token.c_str());
 
 	os_mkdirs(config_path("").c_str());
-	if (!platform::save_secret(login_path(), obs_data_get_json(data))) {
+	const std::string json = to_json(data);
+	if (json.empty() || !platform::save_secret(login_path(), json)) {
 		log_message(LOG_ERROR, "failed to save the Discord login");
 	}
 }

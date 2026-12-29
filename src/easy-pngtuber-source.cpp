@@ -510,6 +510,7 @@ public:
 	void render();
 	void save(obs_data_t *settings);
 	bool authorize_discord();
+	std::unique_lock<std::mutex> lock_settings() { return std::unique_lock(settings_mutex_); }
 
 	bool credential_error() const
 	{
@@ -569,6 +570,7 @@ private:
 	gs_effect_t *avatar_effect();
 
 	std::mutex update_mutex_;
+	std::mutex settings_mutex_;
 	mutable std::mutex mutex_;
 	std::mt19937 rng_;
 	obs_source_t *source_;
@@ -667,6 +669,7 @@ void EasyPngTuber::load_poses(const std::array<PoseConfig, kLevelCount> &configs
 void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 {
 	std::lock_guard update_lock(update_mutex_);
+	std::unique_lock settings_lock(settings_mutex_);
 
 	const bool discord_mode = is_discord_mode(settings);
 	std::shared_ptr<DiscordSession> discord = discord_mode ? DiscordSession::acquire() : nullptr;
@@ -683,7 +686,9 @@ void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 	}
 
 	unload_when_hidden_ = obs_data_get_bool(settings, kUnloadWhenHidden);
+	settings_lock.unlock();
 	load_poses(configs, force_reload, wants_images_loaded(obs_source_showing(source_)));
+	settings_lock.lock();
 
 	const MotionConfig motion = read_motion_config(settings, kMotionKeys);
 	std::optional<MotionConfig> yelling_motion;
@@ -771,6 +776,7 @@ void EasyPngTuber::detach_audio()
 
 void EasyPngTuber::save(obs_data_t *settings)
 {
+	const auto settings_lock = lock_settings();
 	obs_data_erase(settings, kDiscordClientId);
 	obs_data_erase(settings, kDiscordClientSecret);
 
@@ -811,6 +817,7 @@ bool EasyPngTuber::authorize_discord()
 		return false;
 	}
 	OBSDataAutoRelease settings = obs_source_get_settings(source_);
+	const auto settings_lock = lock_settings();
 	obs_data_set_string(settings, kDiscordClientId, client_id.c_str());
 	obs_data_set_string(settings, kDiscordClientSecret, client_secret.c_str());
 	return true;
@@ -1182,7 +1189,10 @@ bool on_clear_folder_clicked(obs_properties_t *, obs_property_t *button, void *d
 	folder_id.resize(folder_id.size() - std::strlen(kClearSuffix));
 	with_tuber(data, "clear folder", [&](EasyPngTuber &tuber) {
 		OBSDataAutoRelease settings = obs_source_get_settings(tuber.source());
-		obs_data_set_string(settings, folder_id.c_str(), "");
+		{
+			const auto settings_lock = tuber.lock_settings();
+			obs_data_set_string(settings, folder_id.c_str(), "");
+		}
 		obs_source_update(tuber.source(), settings);
 	});
 	return true;
@@ -1595,6 +1605,11 @@ bool update_discord_visibility(obs_properties_t *props, obs_data_t *settings)
 	return true;
 }
 
+std::unique_lock<std::mutex> lock_settings(void *data)
+{
+	return data ? static_cast<EasyPngTuber *>(data)->lock_settings() : std::unique_lock<std::mutex>();
+}
+
 bool on_discord_mode_modified(void *props, obs_properties_t *, obs_property_t *, obs_data_t *settings)
 {
 	return guarded<bool>("discord mode", false, [&] {
@@ -1607,7 +1622,9 @@ bool on_discord_credential_modified(void *data, obs_properties_t *, obs_property
 	return guarded<bool>("discord credential", false, [&] {
 		const char *key = obs_property_name(property);
 		if (data && obs_data_has_user_value(settings, key)) {
-			static_cast<EasyPngTuber *>(data)->set_pending_credential(key, obs_data_get_string(settings, key));
+			auto *tuber = static_cast<EasyPngTuber *>(data);
+			tuber->set_pending_credential(key, obs_data_get_string(settings, key));
+			const auto settings_lock = tuber->lock_settings();
 			obs_data_erase(settings, key);
 		}
 		return false;
@@ -1648,8 +1665,11 @@ bool on_discord_user_picked(void *data, obs_properties_t *, obs_property_t *, ob
 			return false;
 		}
 		const auto session = data ? static_cast<EasyPngTuber *>(data)->discord() : nullptr;
-		obs_data_set_string(settings, kDiscordUserId, id.c_str());
-		obs_data_set_string(settings, kDiscordUserName, session ? session->name_of(id).c_str() : "");
+		{
+			const auto settings_lock = lock_settings(data);
+			obs_data_set_string(settings, kDiscordUserId, id.c_str());
+			obs_data_set_string(settings, kDiscordUserName, session ? session->name_of(id).c_str() : "");
+		}
 		if (data) {
 			obs_source_update(static_cast<EasyPngTuber *>(data)->source(), nullptr);
 		}
@@ -1665,16 +1685,22 @@ bool on_discord_user_id_modified(void *data, obs_properties_t *, obs_property_t 
 			return false;
 		}
 		const auto session = data ? static_cast<EasyPngTuber *>(data)->discord() : nullptr;
-		obs_data_set_string(settings, kDiscordUserPick, id.c_str());
-		obs_data_set_string(settings, kDiscordUserName, session ? session->name_of(id).c_str() : "");
+		{
+			const auto settings_lock = lock_settings(data);
+			obs_data_set_string(settings, kDiscordUserPick, id.c_str());
+			obs_data_set_string(settings, kDiscordUserName, session ? session->name_of(id).c_str() : "");
+		}
 		return false;
 	});
 }
 
-void fill_user_list(obs_property_t *pick, const DiscordSnapshot &snapshot, obs_data_t *settings)
+void fill_user_list(obs_property_t *pick, const DiscordSnapshot &snapshot, obs_data_t *settings, void *tuber)
 {
 	const std::string tracked = obs_data_get_string(settings, kDiscordUserId);
-	obs_data_set_string(settings, kDiscordUserPick, tracked.c_str());
+	{
+		const auto settings_lock = lock_settings(tuber);
+		obs_data_set_string(settings, kDiscordUserPick, tracked.c_str());
+	}
 
 	obs_property_list_clear(pick);
 	obs_property_list_add_string(pick, obs_module_text("DiscordNoUser"), "");
@@ -1698,7 +1724,7 @@ bool on_discord_refresh_clicked(obs_properties_t *props, obs_property_t *, void 
 			return false;
 		}
 		OBSDataAutoRelease settings = obs_source_get_settings(tuber->source());
-		fill_user_list(pick, session->snapshot(), settings);
+		fill_user_list(pick, session->snapshot(), settings, tuber);
 		return true;
 	});
 }
@@ -1723,7 +1749,7 @@ void add_discord_options(obs_properties_t *group, const PropertyContext &context
 	obs_properties_add_button2(group, kDiscordForget, obs_module_text("DiscordForget"), on_discord_forget_clicked, context.tuber);
 
 	obs_property_t *pick = obs_properties_add_list(group, kDiscordUserPick, obs_module_text("DiscordUser"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	fill_user_list(pick, snapshot, context.settings);
+	fill_user_list(pick, snapshot, context.settings, context.tuber);
 	obs_property_set_modified_callback2(pick, on_discord_user_picked, context.tuber);
 	obs_properties_add_button2(group, kDiscordRefresh, obs_module_text("DiscordRefresh"), on_discord_refresh_clicked,
 				   context.tuber);

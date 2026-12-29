@@ -18,6 +18,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #pragma once
 
+#include <obs-data.h>
+
 #include <string>
 
 struct DiscordLogin {
@@ -28,6 +30,12 @@ struct DiscordLogin {
 
 	bool configured() const { return !client_id.empty() && !client_secret.empty(); }
 };
+
+inline std::string to_json(obs_data_t *data)
+{
+	const char *json = obs_data_get_json(data);
+	return json ? json : "";
+}
 
 DiscordLogin load_discord_login();
 void save_discord_login(const DiscordLogin &login);

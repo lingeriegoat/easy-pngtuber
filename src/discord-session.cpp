@@ -230,24 +230,26 @@ bool DiscordSession::wait(int milliseconds)
 
 void DiscordSession::run()
 {
-	previous_.clear();
-	guarded("discord login", [this] { login_ = load_discord_login(); });
+	guarded("discord thread", [this] {
+		previous_.clear();
+		guarded("discord login", [this] { login_ = load_discord_login(); });
 
-	while (!stop_) {
-		guarded("discord", [this] {
-			apply_command();
-			if (!login_.configured()) {
-				set_status(DiscordStatus::NeedsSetup);
-			} else if (!pipe_.open()) {
-				set_status(DiscordStatus::NotRunning);
-			} else {
-				converse();
-				pipe_.close();
-				set_channel(nullptr);
-			}
-		});
-		wait(std::max(kRetryMs, backoff_ms_));
-	}
+		while (!stop_) {
+			guarded("discord", [this] {
+				apply_command();
+				if (!login_.configured()) {
+					set_status(DiscordStatus::NeedsSetup);
+				} else if (!pipe_.open()) {
+					set_status(DiscordStatus::NotRunning);
+				} else {
+					converse();
+					pipe_.close();
+					set_channel(nullptr);
+				}
+			});
+			wait(std::max(kRetryMs, backoff_ms_));
+		}
+	});
 }
 
 void DiscordSession::apply_command()
@@ -289,7 +291,7 @@ void DiscordSession::converse()
 	OBSDataAutoRelease handshake = obs_data_create();
 	obs_data_set_int(handshake, "v", 1);
 	obs_data_set_string(handshake, "client_id", login_.client_id.c_str());
-	if (!send(kOpHandshake, obs_data_get_json(handshake))) {
+	if (!send(kOpHandshake, to_json(handshake))) {
 		return;
 	}
 
@@ -329,6 +331,9 @@ void DiscordSession::converse()
 
 bool DiscordSession::send(uint32_t opcode, const std::string &json)
 {
+	if (json.empty()) {
+		return false;
+	}
 	std::string frame;
 	append_le32(frame, opcode);
 	append_le32(frame, static_cast<uint32_t>(json.size()));
@@ -347,7 +352,7 @@ bool DiscordSession::send_command(const char *cmd, obs_data_t *args, const char 
 	if (event) {
 		obs_data_set_string(message, "evt", event);
 	}
-	return send(kOpFrame, obs_data_get_json(message));
+	return send(kOpFrame, to_json(message));
 }
 
 bool DiscordSession::channel_events(const char *cmd, const std::string &channel_id)

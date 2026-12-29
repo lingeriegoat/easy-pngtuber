@@ -51,7 +51,9 @@ CFOwned<CFMutableDictionaryRef> item_query(const std::string &path)
 	auto query = dictionary();
 	CFDictionarySetValue(query.get(), kSecClass, kSecClassGenericPassword);
 	CFDictionarySetValue(query.get(), kSecAttrService, CFSTR("easy-pngtuber"));
-	CFDictionarySetValue(query.get(), kSecAttrAccount, cf_string(path).get());
+	if (const auto account = cf_string(path)) {
+		CFDictionarySetValue(query.get(), kSecAttrAccount, account.get());
+	}
 	return query;
 }
 
@@ -68,6 +70,9 @@ bool save_secret(const std::string &path, const std::string &secret)
 {
 	const CFOwned<CFDataRef> data(CFDataCreate(nullptr, reinterpret_cast<const UInt8 *>(secret.data()),
 						   static_cast<CFIndex>(secret.size())));
+	if (!data) {
+		return false;
+	}
 	const auto query = item_query(path);
 	const auto changes = dictionary();
 	CFDictionarySetValue(changes.get(), kSecValueData, data.get());
