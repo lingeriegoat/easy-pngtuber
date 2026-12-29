@@ -246,8 +246,9 @@ constexpr const char *kAttributionText = "attribution_text";
 constexpr const char *kGithubInfo = "github_info";
 constexpr const char *kGithubInfoHtml = "<a href=\"https://github.com/lingeriegoat/easy-pngtuber\">github.com/lingeriegoat/easy-pngtuber</a>";
 
-constexpr int kMinFps = 1;
-constexpr int kMaxFps = 240;
+constexpr double kMinFps = 0.01;
+constexpr double kMaxFps = 240.0;
+constexpr double kFpsStep = 1.0;
 constexpr int kDefaultBlinkMinIntervalMs = 6000;
 constexpr int kDefaultBlinkMaxIntervalMs = 16000;
 constexpr int kMaxIntervalMs = 1000000;
@@ -268,9 +269,9 @@ constexpr double kMotionHzPerSpeed = 0.06;
 constexpr uint32_t kMicAuxChannel = 3;
 constexpr double kAudioRefreshIntervalS = 1.0;
 
-uint32_t get_fps(obs_data_t *settings, const char *name)
+double get_fps(obs_data_t *settings, const char *name)
 {
-	return static_cast<uint32_t>(std::clamp<long long>(obs_data_get_int(settings, name), kMinFps, kMaxFps));
+	return std::fmin(std::fmax(obs_data_get_double(settings, name), kMinFps), kMaxFps);
 }
 
 int get_interval_ms(obs_data_t *settings, const char *name, int min_ms, int max_ms)
@@ -467,9 +468,9 @@ void set_pose_defaults(obs_data_t *settings, const PoseKeys &keys)
 {
 	set_error_default(settings, keys.loop_folder);
 	set_error_default(settings, keys.blink_folder);
-	obs_data_set_default_int(settings, keys.loop_fps, kDefaultFps);
+	obs_data_set_default_double(settings, keys.loop_fps, kDefaultFps);
 	obs_data_set_default_bool(settings, keys.loop_finish, false);
-	obs_data_set_default_int(settings, keys.blink_fps, kDefaultFps);
+	obs_data_set_default_double(settings, keys.blink_fps, kDefaultFps);
 	obs_data_set_default_bool(settings, keys.blink_finish, false);
 	obs_data_set_default_int(settings, keys.blink_min_interval_ms, kDefaultBlinkMinIntervalMs);
 	obs_data_set_default_int(settings, keys.blink_max_interval_ms, kDefaultBlinkMaxIntervalMs);
@@ -1099,7 +1100,7 @@ obs_properties_t *add_animation_group(obs_properties_t *parent, const PropertyCo
 	obs_property_set_visible(error, over_limit);
 
 	obs_properties_add_bool(group, finish_id, obs_module_text("FinishAnimation"));
-	obs_properties_add_int(group, fps_id, obs_module_text("Fps"), kMinFps, kMaxFps, 1);
+	obs_properties_add_float(group, fps_id, obs_module_text("Fps"), kMinFps, kMaxFps, kFpsStep);
 	obs_properties_add_group(parent, group_id, obs_module_text(group_text), OBS_GROUP_NORMAL, group);
 	return group;
 }
@@ -1298,7 +1299,7 @@ std::vector<SettingKey> backup_keys()
 		{kFlipHorizontal, SettingType::Bool},
 		{kFlipVertical, SettingType::Bool},
 		{kIdleFolder, SettingType::String},
-		{kIdleFps, SettingType::Int},
+		{kIdleFps, SettingType::Double},
 		{kIdleFinish, SettingType::Bool},
 		{kIdleMinIntervalMs, SettingType::Int},
 		{kIdleMaxIntervalMs, SettingType::Int},
@@ -1325,10 +1326,10 @@ std::vector<SettingKey> backup_keys()
 	}
 	for (const LevelSpec &spec : kLevels) {
 		keys.push_back({spec.keys.loop_folder, SettingType::String});
-		keys.push_back({spec.keys.loop_fps, SettingType::Int});
+		keys.push_back({spec.keys.loop_fps, SettingType::Double});
 		keys.push_back({spec.keys.loop_finish, SettingType::Bool});
 		keys.push_back({spec.keys.blink_folder, SettingType::String});
-		keys.push_back({spec.keys.blink_fps, SettingType::Int});
+		keys.push_back({spec.keys.blink_fps, SettingType::Double});
 		keys.push_back({spec.keys.blink_finish, SettingType::Bool});
 		keys.push_back({spec.keys.blink_min_interval_ms, SettingType::Int});
 		keys.push_back({spec.keys.blink_max_interval_ms, SettingType::Int});
@@ -1779,7 +1780,7 @@ void set_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, kReleaseDelayMs, kDefaultReleaseDelayMs);
 	obs_data_set_default_bool(settings, kUnloadWhenHidden, false);
 	set_error_default(settings, kIdleFolder);
-	obs_data_set_default_int(settings, kIdleFps, kDefaultFps);
+	obs_data_set_default_double(settings, kIdleFps, kDefaultFps);
 	obs_data_set_default_bool(settings, kIdleFinish, false);
 	obs_data_set_default_int(settings, kIdleMinIntervalMs, kDefaultIdleMinIntervalMs);
 	obs_data_set_default_int(settings, kIdleMaxIntervalMs, kDefaultIdleMaxIntervalMs);

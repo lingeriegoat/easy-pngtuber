@@ -131,7 +131,7 @@ void Pose::schedule_idle(std::mt19937 &rng)
 
 bool Pose::must_finish(double seconds) const
 {
-	const auto unfinished = [seconds](const std::shared_ptr<Animation> &animation, double elapsed_s, uint32_t fps) {
+	const auto unfinished = [seconds](const std::shared_ptr<Animation> &animation, double elapsed_s, double fps) {
 		return animation && (elapsed_s + seconds) * fps < static_cast<double>(animation->frame_count());
 	};
 	return (config_.loop_finish && unfinished(assets_.loop, loop_elapsed_s_, config_.loop_fps)) ||
@@ -204,7 +204,7 @@ gs_texture_t *Pose::current_texture() const
 {
 	const Animation *animation = assets_.loop.get();
 	double elapsed_s = loop_elapsed_s_;
-	uint32_t fps = config_.loop_fps;
+	double fps = config_.loop_fps;
 
 	if (is_idling_ && assets_.idle) {
 		animation = assets_.idle.get();
