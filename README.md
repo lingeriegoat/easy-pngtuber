@@ -21,6 +21,7 @@ An easy to use plugin for OBS to allow you to add an animated PNG avatar to your
 
 # Features
 
+- Optional Discord mode that reacts to someone speaking in your voice channel
 - Supports both single images for each pose, or a set of images that form an animation
 - Multiple "talking" animation styles
 - Loudness-aware settings, allowing you to choose different frames or animations based on your sound source peaks (ie, switch to an angry or excited avatar when youre screaming)
@@ -94,6 +95,31 @@ The "Avatar Animation (Yelling)" setting can still be applied to your base "talk
 Frames are played in alphabetical order. For ease of use, I recommend naming each frame as `01.png`, `02.png`, etc, or similar.
 
 Also has additional built in animations for motion of the avatar during talking, such as "up and down", sway, pulse, and more, to liven up your png.
+
+## Discord mode
+
+Rather than tracking an OBS audio source, enabling this option will animate the avatar when a selected user in your discord voice call speaks. You can use this to set up avatars for your friends on your stream. Just add 1 new source of this plugin for each friend you want to have represented on your stream.
+
+To use this option, you will need to create a discord application and provide the client ID and secret to the plugin. You only have to do this one time, all instances of the plugin will share the same ID and secret.
+
+This feature ***only*** supports the discord desktop client. The web client is not, and can not, be supported as it does not provide an RPC server.
+
+To set up this feature, please follow these steps:
+
+1. Open https://discord.com/developers/applications while logged in to the same account as your Discord desktop app, and click **New Application**.
+2. Name your application. You can leave all other fields in **General Information** blank.
+3. Click **OAuth2** from the menu on the left hand side, scroll to the bottom of the page and add `http://localhost` under **Redirects**, and click **save**.
+4. Copy the **Client ID**, then click **Reset Secret** and copy the **Client Secret**. Never show the secret on stream or share it.
+5. Back in the plugin, open the settings and select **Use Alternate Discord Mode?**, then paste both the client ID and the secret, then click **Authorize**.
+6. Accept the prompt in Discord.
+7. Join a voice channel and pick the **Tracked User**.
+
+Your client ID and secret are saved to your plugin config, stored securely (encrypted by your Windows account, or in the macOS Keychain or Linux keyring) and shared by all Easy PNGTuber sources. This is NOT the same thing as your discord login, it is only the client ID and secret of the app you created in step 1.
+
+### Linux
+
+- A keyring such as GNOME Keyring or KWallet must be available, otherwise you need to authorize again each time OBS starts.
+- If OBS is installed as a Flatpak, run `flatpak override --user --filesystem=xdg-run/discord-ipc-0 com.obsproject.Studio` and restart OBS.
 
 # Troubleshooting
 
