@@ -146,7 +146,7 @@ If you dont see the DLL there at all, then microsoft defender or some other anti
 
 ## None of this helps me!
 
-Please create an issue here on github or a post on the OBS forums thread (https://obsproject.com/forum/threads/native-nowplaying-widget-for-obs.196014/) describing the problem with as much detail as possible, I will try to help you.
+Please create an issue here on github or a post on the OBS forums thread (https://obsproject.com/forum/threads/native-nowplaying-widget-for-obs.196014/) describing the problem with as much detail as possible, I will try to help you. Or, you can join the discord server to ask questions as well: https://discord.gg/HgZ2XA9B2u
 
 
 # Building
