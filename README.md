@@ -10,6 +10,9 @@ A little support goes a long way! If you’d like to help me keep creating, you 
 
 Please note that donations are entirely optional, if you want new features in the plugin or just want to ask questions, please do not donate just for that reason. You can ask questions here, on the OBS forums, or on my twitch stream when I am live.
 
+Need additional help? You can try visiting the discord server!
+
+[<img width="320" height="340" alt="discord icon" src="https://github.com/user-attachments/assets/c5bf0624-fcca-4226-89f1-bbf791a7d6be" />](https://discord.gg/HgZ2XA9B2u)
 
 
 # Easy PNGTuber
@@ -143,7 +146,7 @@ If you dont see the DLL there at all, then microsoft defender or some other anti
 
 ## None of this helps me!
 
-Please create an issue here on github or a post on the OBS forums thread (https://obsproject.com/forum/threads/native-nowplaying-widget-for-obs.196014/) describing the problem with as much detail as possible, I will try to help you.
+Please create an issue here on github or a post on the OBS forums thread (https://obsproject.com/forum/threads/native-nowplaying-widget-for-obs.196014/) describing the problem with as much detail as possible, I will try to help you. Or, you can join the discord server to ask questions as well: https://discord.gg/HgZ2XA9B2u
 
 
 # Building
@@ -157,4 +160,8 @@ cmake --build --preset windows-x64
 
 # License
 
-GPL-2.0. See `LICENSE`.
+All code licensed under GPL-2.0. See `LICENSE`.
+
+Slime Avatars from [Pixelsnorf's Free Platformer Slimes](https://pixelsnorf.itch.io/platformer-slimes) [© 2023-2026,CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.en)
+
+Slime Avatars have been recolored and resized. 
