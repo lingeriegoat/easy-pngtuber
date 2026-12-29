@@ -31,12 +31,15 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <util/platform.h>
 
 #include <algorithm>
+#include <set>
+#include <cctype>
 #include <initializer_list>
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -127,6 +130,12 @@ constexpr std::array<LevelSpec, kLevelCount> kLevels = {{
 
 constexpr const char *kAudioSource = "audio_source";
 constexpr const char *kReleaseDelayMs = "release_delay_ms";
+constexpr const char *kActivationDelayMs = "activation_delay_ms";
+constexpr const char *kAvatarRoot = "avatar_root";
+constexpr const char *kAvatarRootFill = "avatar_root_fill";
+constexpr const char *kAvatarRootResult = "avatar_root_result";
+constexpr int kMaxActivationDelayMs = 1000;
+constexpr double kActivationGapS = 0.05;
 constexpr const char *kDiscordMode = "discord_mode";
 constexpr const char *kDiscordStatus = "discord_status";
 constexpr const char *kDiscordClientId = "discord_client_id";
@@ -566,6 +575,7 @@ private:
 	void refresh_audio_source(double seconds);
 	size_t detect_level(float peak_db) const;
 	void update_held_level(size_t detected, double seconds);
+	size_t delay_activation(size_t detected, double seconds);
 	Pose *select_pose();
 	gs_effect_t *avatar_effect();
 
@@ -612,6 +622,11 @@ private:
 	double audio_refresh_s_ = 0.0;
 	double release_delay_s_ = kDefaultReleaseDelayMs / 1000.0;
 	double hold_s_ = 0.0;
+	double activation_delay_s_ = 0.0;
+	double rise_s_ = 0.0;
+	double rise_gap_s_ = 0.0;
+	size_t rise_level_ = kIdle;
+	bool rising_ = false;
 	size_t held_level_ = kIdle;
 	size_t shown_level_ = kIdle;
 
@@ -711,6 +726,8 @@ void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 	discord_hide_absent_ = obs_data_get_bool(settings, kDiscordHideAbsent);
 	audio_source_name_ = obs_data_get_string(settings, kAudioSource);
 	audio_refresh_s_ = 0.0;
+	activation_delay_s_ =
+		std::clamp<long long>(obs_data_get_int(settings, kActivationDelayMs), 0, kMaxActivationDelayMs) / 1000.0;
 	release_delay_s_ =
 		std::clamp<long long>(obs_data_get_int(settings, kReleaseDelayMs), kMinReleaseDelayMs, kMaxReleaseDelayMs) /
 		1000.0;
@@ -765,6 +782,7 @@ void EasyPngTuber::suspend()
 	held_level_ = kIdle;
 	shown_level_ = kIdle;
 	hold_s_ = 0.0;
+	rising_ = false;
 }
 
 void EasyPngTuber::detach_audio()
@@ -869,8 +887,33 @@ size_t EasyPngTuber::detect_level(float peak_db) const
 	return kIdle;
 }
 
+size_t EasyPngTuber::delay_activation(size_t detected, double seconds)
+{
+	if (rising_) {
+		rise_s_ += seconds;
+	}
+	if (detected <= held_level_) {
+		rise_gap_s_ += seconds;
+		rising_ = rising_ && rise_gap_s_ <= kActivationGapS;
+		return detected;
+	}
+	if (!rising_) {
+		rising_ = true;
+		rise_s_ = 0.0;
+		rise_level_ = detected;
+	}
+	rise_gap_s_ = 0.0;
+	rise_level_ = std::min(rise_level_, detected);
+	if (rise_s_ < activation_delay_s_) {
+		return held_level_;
+	}
+	rising_ = false;
+	return rise_level_;
+}
+
 void EasyPngTuber::update_held_level(size_t detected, double seconds)
 {
+	detected = delay_activation(detected, seconds);
 	if (detected != kIdle && detected >= held_level_) {
 		held_level_ = detected;
 		hold_s_ = release_delay_s_;
@@ -1305,6 +1348,8 @@ std::vector<SettingKey> backup_keys()
 		{kDiscordUserName, SettingType::String},
 		{kDiscordHideAbsent, SettingType::Bool},
 		{kReleaseDelayMs, SettingType::Int},
+		{kActivationDelayMs, SettingType::Int},
+		{kAvatarRoot, SettingType::String},
 		{kUnloadWhenHidden, SettingType::Bool},
 		{kFlipHorizontal, SettingType::Bool},
 		{kFlipVertical, SettingType::Bool},
@@ -1759,6 +1804,119 @@ void add_discord_options(obs_properties_t *group, const PropertyContext &context
 	obs_properties_add_bool(group, kDiscordHideAbsent, obs_module_text("DiscordHideAbsent"));
 }
 
+std::string folder_match_name(const char *name)
+{
+	std::string result;
+	for (const char *c = name; *c; ++c) {
+		if (std::isalnum(static_cast<unsigned char>(*c))) {
+			result.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*c))));
+		}
+	}
+	return result;
+}
+
+std::map<std::string, std::string> list_folders(std::string root)
+{
+	while (!root.empty() && (root.back() == '/' || root.back() == '\\')) {
+		root.pop_back();
+	}
+	std::map<std::string, std::string> folders;
+	const std::unique_ptr<os_dir_t, void (*)(os_dir_t *)> dir(root.empty() ? nullptr : os_opendir(root.c_str()),
+								  &os_closedir);
+	if (!dir) {
+		return folders;
+	}
+	std::set<std::string> names;
+	while (const os_dirent *entry = os_readdir(dir.get())) {
+		if (entry->directory && entry->d_name[0] != '.') {
+			names.insert(entry->d_name);
+		}
+	}
+	for (const std::string &name : names) {
+		folders.emplace(folder_match_name(name.c_str()), root + "/" + name);
+	}
+	return folders;
+}
+
+int fill_avatar_folders(obs_data_t *settings, const std::map<std::string, std::string> &folders)
+{
+	const std::pair<const char *, std::vector<const char *>> slots[] = {
+		{kLevels[kIdle].keys.loop_folder, {"base", "baseavatar", "idle"}},
+		{kLevels[kIdle].keys.blink_folder, {"blink", "baseblink", "idleblink", "blinking", "blinkanimation"}},
+		{kIdleFolder, {"idleanimation", "idle"}},
+		{kLevels[kNormal].keys.loop_folder, {"talking", "talk", "normal", "talkingnormal"}},
+		{kLevels[kNormal].keys.blink_folder, {"talkingblink", "talkblink", "normalblink", "talkingnormalblink"}},
+		{kLevels[kLoud].keys.loop_folder, {"loud", "talkingloud"}},
+		{kLevels[kLoud].keys.blink_folder, {"loudblink", "talkingloudblink"}},
+		{kLevels[kYelling].keys.loop_folder, {"yelling", "yell", "talkingyelling"}},
+		{kLevels[kYelling].keys.blink_folder, {"yellingblink", "yellblink", "talkingyellingblink"}},
+	};
+
+	std::set<std::string> used;
+	std::vector<std::pair<const char *, std::string>> chosen;
+	int filled = 0;
+	for (const auto &[key, names] : slots) {
+		std::string path;
+		for (const char *name : names) {
+			const auto found = folders.find(name);
+			if (found != folders.end() && used.insert(found->second).second) {
+				path = found->second;
+				++filled;
+				break;
+			}
+		}
+		chosen.emplace_back(key, std::move(path));
+	}
+	if (filled) {
+		for (const auto &[key, path] : chosen) {
+			obs_data_set_string(settings, key, path.c_str());
+		}
+	}
+	return filled;
+}
+
+bool on_fill_folders_clicked(obs_properties_t *props, obs_property_t *, void *data)
+{
+	return guarded<bool>("fill folders", false, [&] {
+		auto *tuber = static_cast<EasyPngTuber *>(data);
+		if (!tuber) {
+			return false;
+		}
+		OBSDataAutoRelease settings = obs_source_get_settings(tuber->source());
+		const auto folders = list_folders(obs_data_get_string(settings, kAvatarRoot));
+		int filled = 0;
+		{
+			const auto settings_lock = tuber->lock_settings();
+			filled = fill_avatar_folders(settings, folders);
+		}
+		if (filled) {
+			obs_source_update(tuber->source(), nullptr);
+		}
+		if (obs_property_t *result = obs_properties_get(props, kAvatarRootResult)) {
+			const std::string text =
+				filled ? obs_module_text("AvatarFoldersFilled") + (" " + std::to_string(filled))
+				       : std::string(obs_module_text("AvatarFoldersNone"));
+			obs_property_set_description(result, text.c_str());
+			obs_property_set_visible(result, true);
+		}
+		return true;
+	});
+}
+
+void add_avatar_setup(obs_properties_t *props, const PropertyContext &context)
+{
+	obs_properties_t *group = obs_properties_create();
+	obs_property_t *root = obs_properties_add_path(group, kAvatarRoot, obs_module_text("AvatarFolder"),
+						       OBS_PATH_DIRECTORY, nullptr, nullptr);
+	obs_property_set_long_description(root, obs_module_text("AvatarFolderTooltip"));
+	obs_properties_add_button2(group, kAvatarRootFill, obs_module_text("AvatarFolderFill"), on_fill_folders_clicked,
+				   context.tuber);
+	obs_property_t *result = obs_properties_add_text(group, kAvatarRootResult, "", OBS_TEXT_INFO);
+	obs_property_set_visible(result, false);
+	obs_properties_add_group(props, "avatar_setup_group", obs_module_text("AvatarSetupGroup"), OBS_GROUP_NORMAL,
+				 group);
+}
+
 void add_settings_backup(obs_properties_t *props)
 {
 	obs_property_t *export_path = obs_properties_add_path(props, kExportSettingsPath, obs_module_text("ExportSettings"), OBS_PATH_FILE_SAVE, "JSON (*.json)", nullptr);
@@ -1804,6 +1962,7 @@ void set_defaults(obs_data_t *settings)
 	obs_data_set_default_bool(settings, kDiscordMode, false);
 	obs_data_set_default_bool(settings, kDiscordHideAbsent, false);
 	obs_data_set_default_int(settings, kReleaseDelayMs, kDefaultReleaseDelayMs);
+	obs_data_set_default_int(settings, kActivationDelayMs, 0);
 	obs_data_set_default_bool(settings, kUnloadWhenHidden, false);
 	set_error_default(settings, kIdleFolder);
 	obs_data_set_default_double(settings, kIdleFps, kDefaultFps);
@@ -1864,6 +2023,7 @@ obs_properties_t *build_properties(void *data)
 	obs_property_t *reload = obs_properties_add_button2(general, kReloadImages, obs_module_text("ReloadImages"), on_reload_clicked, data);
 	obs_property_set_long_description(reload, obs_module_text("ReloadImagesTooltip"));
 	obs_properties_add_group(props, kGeneralGroup, obs_module_text("GeneralGroup"), OBS_GROUP_NORMAL, general);
+	add_avatar_setup(props, context);
 
 	for (size_t level = kNormal; level < kLevelCount; ++level) {
 		const LevelSpec &spec = kLevels[level];
@@ -1873,6 +2033,10 @@ obs_properties_t *build_properties(void *data)
 		obs_property_set_long_description(threshold, obs_module_text("ThresholdTooltip"));
 
 		if (level == kNormal) {
+			obs_property_t *delay = obs_properties_add_int_slider(activation, kActivationDelayMs,
+									      obs_module_text("ActivationDelay"), 0,
+									      kMaxActivationDelayMs, 1);
+			obs_property_set_long_description(delay, obs_module_text("ActivationDelayTooltip"));
 			obs_property_t *release = obs_properties_add_int_slider(activation, kReleaseDelayMs, obs_module_text("ReleaseDelay"), kMinReleaseDelayMs, kMaxReleaseDelayMs, 1);
 			obs_property_set_long_description(release, obs_module_text("ReleaseDelayTooltip"));
 		}
