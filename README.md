@@ -157,4 +157,8 @@ cmake --build --preset windows-x64
 
 # License
 
-GPL-2.0. See `LICENSE`.
+All code licensed under GPL-2.0. See `LICENSE`.
+
+Slime Avatars from [Pixelsnorf's Free Platformer Slimes](https://pixelsnorf.itch.io/platformer-slimes) [© 2023-2026,CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.en)
+
+Slime Avatars have been recolored and resized. 
