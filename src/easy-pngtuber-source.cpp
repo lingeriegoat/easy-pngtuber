@@ -647,12 +647,13 @@ void EasyPngTuber::load_poses(const std::array<PoseConfig, kLevelCount> &configs
 	std::array<PoseAssets, kLevelCount> assets;
 	if (load_images) {
 		const bool force = force_reload || !images_loaded_;
-		uint64_t reclaimable_bytes = 0;
+		std::vector<const Animation *> outgoing;
 		for (size_t level = 0; level < kLevelCount; ++level) {
-			reclaimable_bytes += poses_[level].replaced_bytes(configs[level], force);
+			poses_[level].append_replaced(configs[level], force, outgoing);
 		}
+		Reclaimable reclaimable = Animation::find_reclaimable(outgoing);
 		for (size_t level = 0; level < kLevelCount; ++level) {
-			assets[level] = poses_[level].load_assets(configs[level], force, reclaimable_bytes);
+			assets[level] = poses_[level].load_assets(configs[level], force, reclaimable);
 		}
 	}
 

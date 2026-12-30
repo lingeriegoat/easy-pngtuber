@@ -22,13 +22,22 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
+struct ImageFrame;
+
+struct Reclaimable {
+	std::map<const ImageFrame *, uint64_t> frames;
+	uint64_t bytes = 0;
+};
+
 class Animation {
 public:
-	static std::unique_ptr<Animation> load(const std::string &folder, uint64_t reclaimable_bytes, bool &over_limit);
+	static std::unique_ptr<Animation> load(const std::string &folder, Reclaimable &reclaimable, bool &over_limit);
+	static Reclaimable find_reclaimable(const std::vector<const Animation *> &replaced);
 
 	~Animation();
 	Animation(const Animation &) = delete;
@@ -37,16 +46,14 @@ public:
 	size_t frame_count() const { return frames_.size(); }
 	uint32_t width() const { return width_; }
 	uint32_t height() const { return height_; }
-	uint64_t bytes() const { return bytes_; }
-	gs_texture_t *texture(size_t index) const { return frames_[index]->texture; }
+	gs_texture_t *texture(size_t index) const;
 
 private:
 	Animation() = default;
-	static std::unique_ptr<Animation> load_frames(const std::string &folder, uint64_t reclaimable_bytes,
+	static std::unique_ptr<Animation> load_frames(const std::string &folder, Reclaimable &reclaimable,
 						      bool &over_limit);
 
-	std::vector<std::unique_ptr<gs_image_file_ex_t>> frames_;
+	std::vector<std::shared_ptr<const ImageFrame>> frames_;
 	uint32_t width_ = 0;
 	uint32_t height_ = 0;
-	uint64_t bytes_ = 0;
 };

@@ -28,23 +28,22 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <atomic>
 #include <cctype>
 #include <cstdint>
+#include <optional>
+#include <mutex>
+#include <cstdio>
 #include <string_view>
 
+struct ImageFrame {
+	ImageFrame() = default;
+	~ImageFrame();
+	ImageFrame(const ImageFrame &) = delete;
+	ImageFrame &operator=(const ImageFrame &) = delete;
+
+	gs_image_file_ex_t image{};
+	uint64_t bytes = 0;
+};
+
 namespace {
-
-constexpr uint64_t kMaxLoadedBytes = 2ULL * 1024 * 1024 * 1024;
-
-std::atomic<uint64_t> loaded_bytes{0};
-
-uint64_t frame_bytes(const gs_image_file_ex_t &frame)
-{
-	return static_cast<uint64_t>(frame.cx) * frame.cy * gs_get_format_bpp(frame.format) / 8;
-}
-
-uint64_t estimated_bytes(const ImageDimensions &dimensions)
-{
-	return static_cast<uint64_t>(dimensions.width) * dimensions.height * 4;
-}
 
 class GraphicsScope {
 public:
@@ -53,6 +52,15 @@ public:
 	GraphicsScope(const GraphicsScope &) = delete;
 	GraphicsScope &operator=(const GraphicsScope &) = delete;
 };
+
+constexpr uint64_t kMaxLoadedBytes = 2ULL * 1024 * 1024 * 1024;
+
+std::atomic<uint64_t> loaded_bytes{0};
+
+uint64_t estimated_bytes(const ImageDimensions &dimensions)
+{
+	return static_cast<uint64_t>(dimensions.width) * dimensions.height * 4;
+}
 
 bool has_image_extension(const std::string &name)
 {
@@ -136,15 +144,120 @@ bool frame_name_less(const std::string &a, const std::string &b)
 	return a < b;
 }
 
-} // namespace
+using ContentKey = std::pair<uint64_t, uint64_t>;
 
-std::unique_ptr<Animation> Animation::load(const std::string &folder, uint64_t reclaimable_bytes, bool &over_limit)
+std::optional<ContentKey> content_key(const std::string &path)
 {
-	return guarded<std::unique_ptr<Animation>>("image load", nullptr,
-						   [&] { return load_frames(folder, reclaimable_bytes, over_limit); });
+	const std::unique_ptr<FILE, int (*)(FILE *)> file(os_fopen(path.c_str(), "rb"), &std::fclose);
+	if (!file) {
+		return std::nullopt;
+	}
+	uint64_t size = 0;
+	uint64_t hash = 14695981039346656037ULL;
+	std::array<unsigned char, 16384> chunk;
+	for (size_t read; (read = std::fread(chunk.data(), 1, chunk.size(), file.get())) > 0;) {
+		size += read;
+		for (size_t index = 0; index < read; ++index) {
+			hash = (hash ^ chunk[index]) * 1099511628211ULL;
+		}
+	}
+	return ContentKey{size, hash};
 }
 
-std::unique_ptr<Animation> Animation::load_frames(const std::string &folder, uint64_t reclaimable_bytes,
+std::mutex cache_mutex;
+std::map<ContentKey, std::weak_ptr<const ImageFrame>> frame_cache;
+
+std::shared_ptr<const ImageFrame> find_frame(const ContentKey &key)
+{
+	std::lock_guard lock(cache_mutex);
+	const auto found = frame_cache.find(key);
+	return found == frame_cache.end() ? nullptr : found->second.lock();
+}
+
+std::shared_ptr<const ImageFrame> cache_frame(const ContentKey &key, std::shared_ptr<const ImageFrame> frame)
+{
+	std::lock_guard lock(cache_mutex);
+	auto &entry = frame_cache[key];
+	if (auto existing = entry.lock()) {
+		return existing;
+	}
+	entry = frame;
+	return frame;
+}
+
+void prune_frame_cache()
+{
+	std::lock_guard lock(cache_mutex);
+	for (auto entry = frame_cache.begin(); entry != frame_cache.end();) {
+		entry = entry->second.expired() ? frame_cache.erase(entry) : std::next(entry);
+	}
+}
+
+std::shared_ptr<const ImageFrame> decode_frame(const std::string &path)
+{
+	std::shared_ptr<ImageFrame> frame(new ImageFrame);
+	gs_image_file_ex_t &image = frame->image;
+
+	gs_image_file_ex_init(&image, path.c_str(), GS_IMAGE_ALPHA_PREMULTIPLY);
+	if (!image.loaded) {
+		log_message(LOG_WARNING, "failed to decode '" + path + "'");
+		return nullptr;
+	}
+	{
+		GraphicsScope graphics;
+		gs_image_file_ex_init_texture(&image);
+	}
+	if (!image.texture) {
+		log_message(LOG_WARNING, "failed to create a texture for '" + path + "'");
+		return nullptr;
+	}
+
+	frame->bytes = static_cast<uint64_t>(image.cx) * image.cy * gs_get_format_bpp(image.format) / 8;
+	loaded_bytes += frame->bytes;
+	return frame;
+}
+
+} // namespace
+
+ImageFrame::~ImageFrame()
+{
+	loaded_bytes -= bytes;
+	GraphicsScope graphics;
+	gs_image_file_ex_free(&image);
+}
+
+gs_texture_t *Animation::texture(size_t index) const
+{
+	return frames_[index]->image.texture;
+}
+
+Reclaimable Animation::find_reclaimable(const std::vector<const Animation *> &replaced)
+{
+	std::map<const ImageFrame *, std::pair<long, long>> counts;
+	for (const Animation *animation : replaced) {
+		for (const auto &frame : animation->frames_) {
+			auto &[held, total] = counts[frame.get()];
+			++held;
+			total = frame.use_count();
+		}
+	}
+	Reclaimable reclaimable;
+	for (const auto &[frame, count] : counts) {
+		if (count.first == count.second) {
+			reclaimable.frames.emplace(frame, frame->bytes);
+			reclaimable.bytes += frame->bytes;
+		}
+	}
+	return reclaimable;
+}
+
+std::unique_ptr<Animation> Animation::load(const std::string &folder, Reclaimable &reclaimable, bool &over_limit)
+{
+	return guarded<std::unique_ptr<Animation>>("image load", nullptr,
+						   [&] { return load_frames(folder, reclaimable, over_limit); });
+}
+
+std::unique_ptr<Animation> Animation::load_frames(const std::string &folder, Reclaimable &reclaimable,
 						  bool &over_limit)
 {
 	if (folder.empty()) {
@@ -173,8 +286,10 @@ std::unique_ptr<Animation> Animation::load_frames(const std::string &folder, uin
 	std::sort(names.begin(), names.end(), frame_name_less);
 	log_message(LOG_INFO, "loading " + std::to_string(names.size()) + " image(s) from '" + folder + "'");
 
-	const uint64_t other_bytes = loaded_bytes.load();
-	const uint64_t held_bytes = other_bytes > reclaimable_bytes ? other_bytes - reclaimable_bytes : 0;
+	const auto exceeds_limit = [&](uint64_t extra) {
+		const uint64_t loaded = loaded_bytes.load();
+		return loaded - std::min(loaded, reclaimable.bytes) + extra > kMaxLoadedBytes;
+	};
 	const auto reject = [&] {
 		log_message(LOG_ERROR,
 			    "loading '" + folder + "' would exceed the 2 GB image limit, nothing was loaded from it");
@@ -182,64 +297,53 @@ std::unique_ptr<Animation> Animation::load_frames(const std::string &folder, uin
 		return std::unique_ptr<Animation>();
 	};
 
+	prune_frame_cache();
 	std::unique_ptr<Animation> animation(new Animation);
 	auto &frames = animation->frames_;
-	uint64_t total_bytes = 0;
 	for (const std::string &name : names) {
 		const std::string path = folder + "/" + name;
-		const auto dimensions = read_image_dimensions(path);
-		if (dimensions && held_bytes + total_bytes + estimated_bytes(*dimensions) > kMaxLoadedBytes) {
-			return reject();
-		}
-
-		auto frame = std::make_unique<gs_image_file_ex_t>();
-
-		gs_image_file_ex_init(frame.get(), path.c_str(), GS_IMAGE_ALPHA_PREMULTIPLY);
-		if (!frame->loaded) {
-			log_message(LOG_WARNING, "failed to decode '" + path + "'");
+		const auto key = content_key(path);
+		if (!key) {
+			log_message(LOG_WARNING, "cannot read '" + path + "'");
 			continue;
 		}
 
-		{
-			GraphicsScope graphics;
-			gs_image_file_ex_init_texture(frame.get());
-			if (!frame->texture) {
-				gs_image_file_ex_free(frame.get());
+		auto frame = find_frame(*key);
+		if (frame) {
+			const auto kept = reclaimable.frames.find(frame.get());
+			if (kept != reclaimable.frames.end()) {
+				reclaimable.bytes -= kept->second;
+				reclaimable.frames.erase(kept);
 			}
-		}
-		if (!frame->texture) {
-			log_message(LOG_WARNING, "failed to create a texture for '" + path + "'");
-			continue;
+		} else {
+			const auto dimensions = read_image_dimensions(path);
+			if (dimensions && exceeds_limit(estimated_bytes(*dimensions))) {
+				return reject();
+			}
+			frame = decode_frame(path);
+			if (!frame) {
+				continue;
+			}
+			if (exceeds_limit(0)) {
+				return reject();
+			}
+			frame = cache_frame(*key, std::move(frame));
 		}
 
-		log_message(LOG_INFO, "  " + name + " (" + std::to_string(frame->cx) + "x" + std::to_string(frame->cy) + ")");
-		total_bytes += frame_bytes(*frame);
-		animation->width_ = std::max(animation->width_, frame->cx);
-		animation->height_ = std::max(animation->height_, frame->cy);
+		log_message(LOG_INFO, "  " + name + " (" + std::to_string(frame->image.cx) + "x" +
+					      std::to_string(frame->image.cy) + ")");
+		animation->width_ = std::max(animation->width_, frame->image.cx);
+		animation->height_ = std::max(animation->height_, frame->image.cy);
 		frames.push_back(std::move(frame));
-
-		if (held_bytes + total_bytes > kMaxLoadedBytes) {
-			return reject();
-		}
 	}
 
 	if (frames.empty()) {
 		return nullptr;
 	}
 
-	animation->bytes_ = total_bytes;
-	loaded_bytes += animation->bytes_;
-
 	log_message(LOG_INFO, "loaded " + std::to_string(frames.size()) + " of " + std::to_string(names.size()) +
 				      " image(s) from '" + folder + "'");
 	return animation;
 }
 
-Animation::~Animation()
-{
-	loaded_bytes -= bytes_;
-	GraphicsScope graphics;
-	for (const auto &frame : frames_) {
-		gs_image_file_ex_free(frame.get());
-	}
-}
+Animation::~Animation() = default;

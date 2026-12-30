@@ -56,8 +56,8 @@ struct PoseAssets {
 class Pose {
 public:
 	const PoseConfig &config() const { return config_; }
-	PoseAssets load_assets(const PoseConfig &next, bool force_reload, uint64_t reclaimable_bytes) const;
-	uint64_t replaced_bytes(const PoseConfig &next, bool force_reload) const;
+	PoseAssets load_assets(const PoseConfig &next, bool force_reload, Reclaimable &reclaimable) const;
+	void append_replaced(const PoseConfig &next, bool force_reload, std::vector<const Animation *> &replaced) const;
 	PoseAssets replace(const PoseConfig &config, PoseAssets assets, std::mt19937 &rng);
 	void append_over_limit_folders(std::vector<std::string> &folders) const;
 

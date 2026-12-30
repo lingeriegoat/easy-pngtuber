@@ -48,7 +48,7 @@ uint32_t max_height(const PoseAssets &assets)
 
 } // namespace
 
-PoseAssets Pose::load_assets(const PoseConfig &next, bool force_reload, uint64_t reclaimable_bytes) const
+PoseAssets Pose::load_assets(const PoseConfig &next, bool force_reload, Reclaimable &reclaimable) const
 {
 	PoseAssets assets;
 	const auto load = [&](const std::string &folder, const std::string &previous_folder,
@@ -60,7 +60,7 @@ PoseAssets Pose::load_assets(const PoseConfig &next, bool force_reload, uint64_t
 			return;
 		}
 		over_limit = false;
-		animation = Animation::load(folder, reclaimable_bytes, over_limit);
+		animation = Animation::load(folder, reclaimable, over_limit);
 	};
 	load(next.loop_folder, config_.loop_folder, assets_.loop, assets_.loop_over_limit, assets.loop,
 	     assets.loop_over_limit);
@@ -71,19 +71,17 @@ PoseAssets Pose::load_assets(const PoseConfig &next, bool force_reload, uint64_t
 	return assets;
 }
 
-uint64_t Pose::replaced_bytes(const PoseConfig &next, bool force_reload) const
+void Pose::append_replaced(const PoseConfig &next, bool force_reload, std::vector<const Animation *> &replaced) const
 {
-	uint64_t bytes = 0;
 	const auto add = [&](const std::string &folder, const std::string &previous_folder,
 			     const std::shared_ptr<Animation> &previous) {
 		if (previous && !is_reusable(folder, previous_folder, force_reload)) {
-			bytes += previous->bytes();
+			replaced.push_back(previous.get());
 		}
 	};
 	add(next.loop_folder, config_.loop_folder, assets_.loop);
 	add(next.blink_folder, config_.blink_folder, assets_.blink);
 	add(next.idle_folder, config_.idle_folder, assets_.idle);
-	return bytes;
 }
 
 void Pose::append_over_limit_folders(std::vector<std::string> &folders) const
