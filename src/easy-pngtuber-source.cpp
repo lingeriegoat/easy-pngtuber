@@ -147,6 +147,8 @@ constexpr const char *kDiscordRefresh = "discord_refresh";
 constexpr const char *kDiscordUserId = "discord_user_id";
 constexpr const char *kDiscordUserName = "discord_user_name";
 constexpr const char *kDiscordHideAbsent = "discord_hide_absent";
+constexpr const char *kDiscordMuteDisable = "discord_mute_disable";
+constexpr const char *kDiscordMuteSource = "discord_mute_source";
 constexpr const char *kIdleFolder = "base_idle_folder";
 constexpr const char *kIdleFps = "base_idle_fps";
 constexpr const char *kIdleFinish = "base_idle_finish";
@@ -572,6 +574,7 @@ private:
 	void suspend();
 	void detach_audio();
 	size_t detect_mic_level(double seconds);
+	bool is_mute_source_muted(double seconds);
 	void refresh_audio_source(double seconds);
 	size_t detect_level(float peak_db) const;
 	void update_held_level(size_t detected, double seconds);
@@ -611,6 +614,10 @@ private:
 	std::shared_ptr<DiscordSession> discord_;
 	std::string discord_user_id_;
 	bool discord_hide_absent_ = false;
+	bool discord_mute_disable_ = false;
+	std::string mute_source_name_;
+	double mute_refresh_s_ = 0.0;
+	OBSWeakSource mute_source_;
 	bool hidden_ = false;
 	bool absent_ = false;
 	std::string pending_client_id_;
@@ -725,6 +732,9 @@ void EasyPngTuber::update(obs_data_t *settings, bool force_reload)
 	discord_.swap(discord);
 	discord_user_id_ = obs_data_get_string(settings, kDiscordUserId);
 	discord_hide_absent_ = obs_data_get_bool(settings, kDiscordHideAbsent);
+	discord_mute_disable_ = obs_data_get_bool(settings, kDiscordMuteDisable);
+	mute_source_name_ = obs_data_get_string(settings, kDiscordMuteSource);
+	mute_refresh_s_ = 0.0;
 	audio_source_name_ = obs_data_get_string(settings, kAudioSource);
 	audio_refresh_s_ = 0.0;
 	activation_delay_s_ =
@@ -784,6 +794,27 @@ void EasyPngTuber::suspend()
 	shown_level_ = kIdle;
 	hold_s_ = 0.0;
 	rising_ = false;
+}
+
+bool EasyPngTuber::is_mute_source_muted(double seconds)
+{
+	std::string name;
+	bool refresh = false;
+	{
+		std::lock_guard lock(mutex_);
+		mute_refresh_s_ -= seconds;
+		if (mute_refresh_s_ <= 0.0) {
+			mute_refresh_s_ = kAudioRefreshIntervalS;
+			name = mute_source_name_;
+			refresh = true;
+		}
+	}
+	if (refresh) {
+		OBSSourceAutoRelease found = resolve_audio_source(name);
+		mute_source_ = found ? OBSGetWeakRef(found) : OBSWeakSource();
+	}
+	OBSSourceAutoRelease source = obs_weak_source_get_source(mute_source_);
+	return source && obs_source_muted(source);
 }
 
 void EasyPngTuber::detach_audio()
@@ -965,11 +996,13 @@ void EasyPngTuber::tick(float seconds)
 	std::string user_id;
 	bool discord_changed = false;
 	bool hide_absent = false;
+	bool mute_disable = false;
 	{
 		std::lock_guard lock(mutex_);
 		discord = discord_;
 		user_id = discord_user_id_;
 		hide_absent = discord_hide_absent_;
+		mute_disable = discord_mute_disable_;
 		if (discord && discord_revision_ != discord->revision()) {
 			discord_revision_ = discord->revision();
 			discord_changed = true;
@@ -979,7 +1012,8 @@ void EasyPngTuber::tick(float seconds)
 		obs_source_update_properties(source_);
 	}
 
-	const bool absent = discord && !discord->is_present(user_id);
+	const bool muted = discord && mute_disable && is_mute_source_muted(seconds);
+	const bool absent = discord && (muted || !discord->is_present(user_id));
 	const bool hidden = absent && hide_absent;
 	if (hidden) {
 		suspend();
@@ -1348,6 +1382,8 @@ std::vector<SettingKey> backup_keys()
 		{kDiscordUserId, SettingType::String},
 		{kDiscordUserName, SettingType::String},
 		{kDiscordHideAbsent, SettingType::Bool},
+		{kDiscordMuteDisable, SettingType::Bool},
+		{kDiscordMuteSource, SettingType::String},
 		{kReleaseDelayMs, SettingType::Int},
 		{kActivationDelayMs, SettingType::Int},
 		{kAvatarRoot, SettingType::String},
@@ -1638,8 +1674,10 @@ bool update_discord_visibility(obs_properties_t *props, obs_data_t *settings)
 	const bool discord = is_discord_mode(settings);
 	set_options_visible(props,
 			    {kDiscordStatus, kDiscordClientId, kDiscordClientSecret, kDiscordAuthorize,
-			     kDiscordForget, kDiscordUserPick, kDiscordRefresh, kDiscordUserId, kDiscordHideAbsent},
+			     kDiscordForget, kDiscordUserPick, kDiscordRefresh, kDiscordUserId, kDiscordHideAbsent, kDiscordMuteDisable},
 			    discord);
+	set_options_visible(props, {kDiscordMuteSource},
+			    discord && obs_data_get_bool(settings, kDiscordMuteDisable));
 	set_options_visible(props, {kAudioSource, kLevels[kNormal].threshold_key, kYellingMotionGroup}, !discord);
 	for (size_t level = kLoud; level < kLevelCount; ++level) {
 		const LevelSpec &spec = kLevels[level];
@@ -1654,6 +1692,15 @@ bool update_discord_visibility(obs_properties_t *props, obs_data_t *settings)
 std::unique_lock<std::mutex> lock_settings(void *data)
 {
 	return data ? static_cast<EasyPngTuber *>(data)->lock_settings() : std::unique_lock<std::mutex>();
+}
+
+bool on_discord_mute_disable_modified(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
+{
+	return guarded<bool>("discord mute toggle", false, [&] {
+		set_options_visible(props, {kDiscordMuteSource},
+				    is_discord_mode(settings) && obs_data_get_bool(settings, kDiscordMuteDisable));
+		return true;
+	});
 }
 
 bool on_discord_mode_modified(void *props, obs_properties_t *, obs_property_t *, obs_data_t *settings)
@@ -1803,6 +1850,14 @@ void add_discord_options(obs_properties_t *group, const PropertyContext &context
 	obs_property_t *user_id = obs_properties_add_text(group, kDiscordUserId, obs_module_text("DiscordUserId"), OBS_TEXT_DEFAULT);
 	obs_property_set_modified_callback2(user_id, on_discord_user_id_modified, context.tuber);
 	obs_properties_add_bool(group, kDiscordHideAbsent, obs_module_text("DiscordHideAbsent"));
+	obs_property_t *mute_disable =
+		obs_properties_add_bool(group, kDiscordMuteDisable, obs_module_text("DiscordMuteDisable"));
+	obs_property_set_modified_callback(mute_disable, on_discord_mute_disable_modified);
+	obs_property_t *mute_source = obs_properties_add_list(group, kDiscordMuteSource,
+							      obs_module_text("DiscordMuteSource"), OBS_COMBO_TYPE_LIST,
+							      OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(mute_source, obs_module_text("DefaultMicAux"), "");
+	obs_enum_sources(add_audio_source, mute_source);
 }
 
 std::string folder_match_name(const char *name)
@@ -1962,6 +2017,7 @@ void set_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_bool(settings, kDiscordMode, false);
 	obs_data_set_default_bool(settings, kDiscordHideAbsent, false);
+	obs_data_set_default_bool(settings, kDiscordMuteDisable, false);
 	obs_data_set_default_int(settings, kReleaseDelayMs, kDefaultReleaseDelayMs);
 	obs_data_set_default_int(settings, kActivationDelayMs, 0);
 	obs_data_set_default_bool(settings, kUnloadWhenHidden, false);
